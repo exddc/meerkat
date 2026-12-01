@@ -11,6 +11,7 @@ struct MenuBarPanel: View {
     @State private var showsSettings: Bool
     @ObservedObject private var ingestStore: CameraIngestStore
     @ObservedObject private var updater: UpdaterController
+    @ObservedObject private var syncController: ICloudSyncController
 
     private let playbackEnabled: Bool
     private var visibleCameras: [Camera] {
@@ -20,17 +21,26 @@ struct MenuBarPanel: View {
     init(
         ingestStore: CameraIngestStore,
         updater: UpdaterController = UpdaterController(),
+        syncController: ICloudSyncController? = nil,
         playbackEnabled: Bool = true,
         showsSettings: Bool = false
     ) {
         self.ingestStore = ingestStore
         _updater = ObservedObject(wrappedValue: updater)
+        _syncController = ObservedObject(wrappedValue: syncController ?? .preview())
         self.playbackEnabled = playbackEnabled
         _showsSettings = State(initialValue: showsSettings)
     }
 
     private var ingestConfigurations: [CameraIngestConfiguration] {
-        visibleCameras.map(CameraIngestConfiguration.init)
+        _ = syncController.syncRevision
+        return visibleCameras.map {
+            CameraIngestConfiguration(
+                camera: $0,
+                credentialStore: syncController.credentialStore,
+                preferSynchronizable: syncController.isActive
+            )
+        }
     }
 
     private var cameraGridHeight: CGFloat {
@@ -46,6 +56,7 @@ struct MenuBarPanel: View {
                 .frame(width: CameraGridLayout.panelWidth, height: cameraGridHeight)
 
             SettingsSheet(
+                syncController: syncController,
                 onBack: { setShowsSettings(false) },
                 canCheckForUpdates: updater.canCheckForUpdates,
                 onCheckForUpdates: updater.checkForUpdates
@@ -74,6 +85,12 @@ struct MenuBarPanel: View {
             synchronizeIngests()
         }
         .onChange(of: backgroundStreamingEnabled) {
+            synchronizeIngests()
+        }
+        .onChange(of: syncController.syncRevision) {
+            synchronizeIngests()
+        }
+        .onChange(of: syncController.isEnabled) {
             synchronizeIngests()
         }
         .onDisappear {
@@ -201,6 +218,9 @@ struct MenuBarPanel: View {
 
     private func setPanelVisibility(_ isVisible: Bool) {
         self.isVisible = isVisible
+        if isVisible {
+            syncController.refreshPendingCredentials()
+        }
         synchronizeIngests(isPanelVisible: isVisible)
     }
 

@@ -389,7 +389,8 @@ struct CameraConfigurationEditorTests {
         var sourceInput = sourceEditor.input
         sourceInput.password = "updated"
         sourceEditor.input = sourceInput
-        try await waitUntil { source.streamURLString.contains("updated") }
+        try await waitUntil { source.playableStreamURL?.absoluteString.contains("updated") == true }
+        #expect(!CameraURLCredentials.containsCredentials(in: source.streamURLString))
         #expect(sourceEditor.endpointError == nil)
         #expect(duplicate.requiresAddressChange == true)
         #expect(duplicate.playableStreamURL == nil)
@@ -413,7 +414,8 @@ struct CameraConfigurationEditorTests {
         try await waitUntil { duplicate.requiresAddressChange != true }
 
         #expect(duplicate.playableStreamURL?.host == "192.0.2.11")
-        #expect(duplicate.streamURLString.contains("viewer:secret@"))
+        #expect(duplicate.playableStreamURL?.absoluteString.contains("viewer:secret@") == true)
+        #expect(!CameraURLCredentials.containsCredentials(in: duplicate.streamURLString))
         #expect(duplicateEditor.endpointError == nil)
     }
 
@@ -443,7 +445,8 @@ struct CameraConfigurationEditorTests {
         editor.input = input
         let firstURL = try #require(input.completeStreamURL)
         try await waitUntil { await probes.hasStarted(firstURL) }
-        #expect(camera.streamURLString == firstURL.absoluteString)
+        #expect(camera.playableStreamURL == firstURL)
+        #expect(!CameraURLCredentials.containsCredentials(in: camera.streamURLString))
         await probes.succeed(firstURL)
 
         input.username = "admin"
@@ -527,7 +530,8 @@ struct CameraConfigurationEditorTests {
         }, streamDiscovery: { _ in advertised })
         editor.input = input
 
-        try await waitUntil { camera.streamURLString == profiles[1].absoluteString }
+        try await waitUntil { camera.playableStreamURL == profiles[1] }
+        #expect(!CameraURLCredentials.containsCredentials(in: camera.streamURLString))
         let primary = try #require(input.completeStreamURLGroups.first)
         #expect(profiles.count == 2)
         #expect(await Set(checked.urls.prefix(primary.count)) == Set(primary))
@@ -706,7 +710,8 @@ struct CameraConfigurationEditorTests {
         for candidate in live0Group where candidate != eufyURL {
             await probes.fail(candidate)
         }
-        try await waitUntil { eufy.streamURLString == eufyURL.absoluteString }
+        try await waitUntil { eufy.playableStreamURL == eufyURL }
+        #expect(!CameraURLCredentials.containsCredentials(in: eufy.streamURLString))
 
         let startedURLs = await probes.startedURLs
         #expect(!startedURLs.contains(tapoURL))

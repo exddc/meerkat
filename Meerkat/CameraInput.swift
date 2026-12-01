@@ -14,10 +14,19 @@ struct CameraInput: Equatable {
         importCredentials()
     }
 
-    init(playbackURLString: String, authenticationRequired: Bool?) {
+    init(
+        playbackURLString: String,
+        authenticationRequired: Bool?,
+        credentials: CameraCredentials? = nil
+    ) {
         self.init(playbackURLString)
+        let hadEmbeddedCredentials = Self.containsCredentials(in: playbackURLString)
+        if !hadEmbeddedCredentials, let credentials {
+            username = credentials.username
+            password = credentials.password
+        }
         requiresAuthentication = authenticationRequired
-            ?? (playbackURLString.isEmpty || Self.containsCredentials(in: playbackURLString))
+            ?? (playbackURLString.isEmpty || credentials != nil || hadEmbeddedCredentials)
         address = Self.defaultReolinkAddress(from: playbackURLString) ?? address
     }
 
@@ -200,7 +209,7 @@ final class CameraConfigurationEditor: ObservableObject {
 
     @Published var input: CameraInput {
         didSet {
-            guard input != oldValue else { return }
+            guard !isReloading, input != oldValue else { return }
             scheduleUpdate()
         }
     }
@@ -211,13 +220,18 @@ final class CameraConfigurationEditor: ObservableObject {
     private let debounceDuration: Duration
     private let endpointCheck: EndpointCheck
     private let streamDiscovery: StreamDiscovery
+    private let credentialStore: any CameraCredentialStoring
+    private let synchronizesCredentials: @MainActor () -> Bool
     private var updateRevision = 0
     private var updateTask: Task<Void, Never>?
     private var resolvedURL: URL?
+    private var isReloading = false
 
     init(
         camera: Camera,
         debounceDuration: Duration = .milliseconds(700),
+        credentialStore: any CameraCredentialStoring = CameraCredentialStore.shared,
+        synchronizesCredentials: @escaping @MainActor () -> Bool = { ICloudSyncSettings.isEnabled() },
         endpointCheck: @escaping EndpointCheck = { url in
             try await CameraEndpointCheck(url: url).check()
         },
@@ -231,11 +245,18 @@ final class CameraConfigurationEditor: ObservableObject {
         self.camera = camera
         requiresAttachedCamera = camera.modelContext != nil
         self.debounceDuration = debounceDuration
+        self.credentialStore = credentialStore
+        self.synchronizesCredentials = synchronizesCredentials
         self.endpointCheck = endpointCheck
         self.streamDiscovery = streamDiscovery
+        let stored = credentialStore.load(
+            for: camera.cameraID,
+            preferSynchronizable: synchronizesCredentials()
+        )?.credentials
         input = CameraInput(
             playbackURLString: camera.streamURLString,
-            authenticationRequired: camera.authenticationRequired
+            authenticationRequired: camera.authenticationRequired,
+            credentials: stored
         )
     }
 
@@ -243,15 +264,44 @@ final class CameraConfigurationEditor: ObservableObject {
         updateTask?.cancel()
     }
 
-    func flush() {
+    func reloadFromCamera() {
+        guard updateTask == nil else { return }
+        let stored = credentialStore.load(
+            for: camera.cameraID,
+            preferSynchronizable: synchronizesCredentials()
+        )?.credentials
+        let refreshed = CameraInput(
+            playbackURLString: camera.streamURLString,
+            authenticationRequired: camera.authenticationRequired,
+            credentials: stored
+        )
+        guard refreshed != input else { return }
+        isReloading = true
+        input = refreshed
+        isReloading = false
+        endpointError = nil
+    }
+
+    private enum PersistResult {
+        case updated
+        case unchanged
+        case rejected
+    }
+
+    @discardableResult
+    func flush() -> Bool {
         updateTask?.cancel()
+        updateTask = nil
         updateRevision &+= 1
-        guard let url = resolvedURL ?? (input.usesEndpointDiscovery ? nil : input.completeStreamURL) else { return }
-        persist(input, url: url)
+        guard let url = resolvedURL ?? (input.usesEndpointDiscovery ? nil : input.completeStreamURL) else {
+            return false
+        }
+        return persist(input, url: url) == .updated
     }
 
     private func scheduleUpdate() {
         updateTask?.cancel()
+        updateTask = nil
         updateRevision &+= 1
         resolvedURL = nil
         let revision = updateRevision
@@ -265,6 +315,11 @@ final class CameraConfigurationEditor: ObservableObject {
         guard !input.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
         updateTask = Task { [weak self] in
+            defer {
+                if self?.updateRevision == revision {
+                    self?.updateTask = nil
+                }
+            }
             do {
                 try await Task.sleep(for: debounceDuration)
                 try Task.checkCancellation()
@@ -286,7 +341,7 @@ final class CameraConfigurationEditor: ObservableObject {
                 }
                 guard self?.updateRevision == revision else { return }
                 if !input.usesEndpointDiscovery {
-                    guard self?.persist(input, url: url) == true else { return }
+                    guard self?.persist(input, url: url) != .rejected else { return }
                 }
 
                 let resolvedURL = try await Self.resolve(
@@ -298,7 +353,7 @@ final class CameraConfigurationEditor: ObservableObject {
                 )
                 try Task.checkCancellation()
                 guard self?.updateRevision == revision else { return }
-                guard self?.persist(input, url: resolvedURL) == true else { return }
+                guard self?.persist(input, url: resolvedURL) != .rejected else { return }
                 self?.resolvedURL = resolvedURL
                 self?.endpointError = nil
             } catch is CancellationError {
@@ -311,23 +366,69 @@ final class CameraConfigurationEditor: ObservableObject {
     }
 
     @discardableResult
-    private func persist(_ input: CameraInput, url: URL) -> Bool {
+    private func persist(_ input: CameraInput, url: URL) -> PersistResult {
         guard !camera.isDeleted,
-              !requiresAttachedCamera || camera.modelContext != nil else { return false }
+              !requiresAttachedCamera || camera.modelContext != nil else { return .rejected }
         if camera.requiresAddressChange == true,
            usedEndpointIdentities().contains(Self.endpointIdentity(for: url)) {
-            return false
+            return .rejected
         }
+        let synchronizable = synchronizesCredentials()
+        let (sanitizedURLString, credentials) = CameraURLCredentials.strip(from: url.absoluteString)
+        let persistedURLString: String
+
+        var didMutate = false
+        if input.requiresAuthentication, let credentials {
+            let existing = credentialStore.loadExact(
+                for: camera.cameraID,
+                synchronizable: synchronizable
+            )
+            if let existing, existing.credentials == credentials {
+                persistedURLString = sanitizedURLString
+                if camera.credentialVersion != existing.version {
+                    camera.credentialVersion = existing.version
+                    didMutate = true
+                }
+            } else {
+                let version = UUID()
+                let result = credentialStore.save(
+                    StoredCameraCredentials(credentials, version: version),
+                    for: camera.cameraID,
+                    synchronizable: synchronizable
+                )
+                if result == .saved {
+                    persistedURLString = sanitizedURLString
+                    camera.credentialVersion = version
+                    didMutate = true
+                } else {
+                    persistedURLString = url.absoluteString
+                }
+            }
+        } else {
+            credentialStore.delete(
+                for: camera.cameraID,
+                includeSynchronizable: synchronizable
+            )
+            persistedURLString = sanitizedURLString
+            if camera.credentialVersion != nil {
+                camera.credentialVersion = nil
+                didMutate = true
+            }
+        }
+
         if camera.authenticationRequired != input.requiresAuthentication {
             camera.authenticationRequired = input.requiresAuthentication
+            didMutate = true
         }
-        if camera.streamURLString != url.absoluteString {
-            camera.streamURLString = url.absoluteString
+        if camera.streamURLString != persistedURLString {
+            camera.streamURLString = persistedURLString
+            didMutate = true
         }
         if camera.requiresAddressChange == true {
             camera.requiresAddressChange = nil
+            didMutate = true
         }
-        return true
+        return didMutate ? .updated : .unchanged
     }
 
     private func setEndpointError(_ error: String, for revision: Int) {
@@ -340,24 +441,16 @@ final class CameraConfigurationEditor: ObservableObject {
               let cameras = try? context.fetch(FetchDescriptor<Camera>()) else { return [] }
         return Set(cameras.compactMap { candidate in
             guard candidate.cameraID != camera.cameraID,
-                  let url = candidate.playableStreamURL else { return nil }
+                  candidate.requiresAddressChange != true,
+                  let url = URL(string: candidate.streamURLString),
+                  ["https", "rtsp"].contains(url.scheme?.lowercased()),
+                  let host = url.host, !host.isEmpty else { return nil }
             return Self.endpointIdentity(for: url)
         })
     }
 
     nonisolated private static func endpointIdentity(for url: URL) -> String {
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url.absoluteString
-        }
-        let scheme = components.scheme?.lowercased() ?? ""
-        let host = components.host?.lowercased() ?? ""
-        let port = components.port ?? (scheme == "rtsp" ? 554 : 443)
-        let query = (components.queryItems ?? [])
-            .filter { $0.name != "user" && $0.name != "password" }
-            .sorted { ($0.name, $0.value ?? "") < ($1.name, $1.value ?? "") }
-            .map { "\($0.name)=\($0.value ?? "")" }
-            .joined(separator: "&")
-        return "\(scheme)|\(host)|\(port)|\(components.path)|\(query)"
+        CameraURLCredentials.endpointIdentity(for: url)
     }
 
     nonisolated private static func resolve(

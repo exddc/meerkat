@@ -62,6 +62,24 @@ jobs:
           [ -n "$IDENTITY" ] || { echo "Developer ID Application identity not found" >&2; exit 1; }
           echo "CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
+      - name: Import Developer ID provisioning profile
+        env:
+          PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+        run: |
+          [ -n "$PROVISIONING_PROFILE" ] || { echo "APPLE_PROVISIONING_PROFILE is empty" >&2; exit 1; }
+          mkdir -p build \
+            "$HOME/Library/MobileDevice/Provisioning Profiles" \
+            "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          printf '%s' "$PROVISIONING_PROFILE" | base64 --decode > build/meerkat.provisionprofile
+          PROFILE_PLIST="$(security cms -D -i build/meerkat.provisionprofile)"
+          PROFILE_UUID="$(printf '%s' "$PROFILE_PLIST" | plutil -extract UUID raw -)"
+          PROFILE_NAME="$(printf '%s' "$PROFILE_PLIST" | plutil -extract Name raw -)"
+          [ -n "$PROFILE_UUID" ] || { echo "Could not extract provisioning profile UUID" >&2; exit 1; }
+          [ -n "$PROFILE_NAME" ] || { echo "Could not extract provisioning profile Name" >&2; exit 1; }
+          cp build/meerkat.provisionprofile "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.provisionprofile"
+          cp build/meerkat.provisionprofile "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${PROFILE_UUID}.provisionprofile"
+          echo "PROVISIONING_PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+
       - name: Restore existing appcast
         run: |
           mkdir -p feed
@@ -94,7 +112,9 @@ jobs:
             SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
             CODE_SIGN_STYLE=Manual \
             CODE_SIGN_IDENTITY="$CODESIGN_IDENTITY" \
-            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}"
+            DEVELOPMENT_TEAM="${{ secrets.APPLE_TEAM_ID }}" \
+            MEERKAT_PROVISIONING_PROFILE="$PROVISIONING_PROFILE_NAME"
+          test -f build/Meerkat.xcarchive/Products/Applications/Meerkat.app/Contents/embedded.provisionprofile
           codesign --deep --strict --verify build/Meerkat.xcarchive/Products/Applications/Meerkat.app
 
       - name: Create and notarize DMG

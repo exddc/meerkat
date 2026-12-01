@@ -26,4 +26,4 @@ jobs:
           "$DEVELOPER_DIR/usr/bin/xcodebuild" -version
 
       - name: Build and run MeerkatTests
-        run: xcodebuild -project Meerkat.xcodeproj -scheme Meerkat -only-testing:MeerkatTests test
+        run: xcodebuild -project Meerkat.xcodeproj -scheme Meerkat -only-testing:MeerkatTests CODE_SIGN_ENTITLEMENTS="" test

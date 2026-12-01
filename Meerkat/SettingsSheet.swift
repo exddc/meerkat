@@ -3,9 +3,10 @@ import SwiftData
 import SwiftUI
 
 struct SettingsSheet: View {
-    var onBack: () -> Void = {}
-    var canCheckForUpdates = false
-    var onCheckForUpdates: () -> Void = {}
+    @ObservedObject private var syncController: ICloudSyncController
+    var onBack: () -> Void
+    var canCheckForUpdates: Bool
+    var onCheckForUpdates: () -> Void
 
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Camera.sortIndex) private var cameras: [Camera]
@@ -13,8 +14,21 @@ struct SettingsSheet: View {
     @AppStorage(BackgroundStreaming.enabledKey) private var backgroundStreamingEnabled = BackgroundStreaming.defaultEnabled
     @StateObject private var launchAtLoginController = LaunchAtLoginController()
     @State private var cameraPendingRemoval: Camera?
+    @State private var dirtyCameraIDs: Set<UUID> = []
     @State private var pendingSave: Task<Void, Never>?
     @State private var saveErrorMessage: String?
+
+    init(
+        syncController: ICloudSyncController? = nil,
+        onBack: @escaping () -> Void = {},
+        canCheckForUpdates: Bool = false,
+        onCheckForUpdates: @escaping () -> Void = {}
+    ) {
+        _syncController = ObservedObject(wrappedValue: syncController ?? .preview())
+        self.onBack = onBack
+        self.canCheckForUpdates = canCheckForUpdates
+        self.onCheckForUpdates = onCheckForUpdates
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,13 +49,17 @@ struct SettingsSheet: View {
                         .accessibilityIdentifier("settings-add-camera")
 
                         ForEach(cameras) { camera in
-                            CameraRow(camera: camera) {
+                            CameraRow(camera: camera, syncController: syncController) {
                                 cameraPendingRemoval = camera
                             } onDuplicate: {
                                 duplicate(camera)
                             } onChange: {
+                                dirtyCameraIDs.insert(camera.cameraID)
                                 scheduleSave()
-                            } onFlush: {
+                            } onFlush: { didFlushChanges in
+                                if didFlushChanges {
+                                    dirtyCameraIDs.insert(camera.cameraID)
+                                }
                                 flushPendingSave()
                             }
                         }
@@ -72,6 +90,23 @@ struct SettingsSheet: View {
                                     .accessibilityIdentifier("settings-open-login-items")
                                 }
                             }
+                        }
+                    }
+
+                    SettingsGroup(
+                        title: "iCloud"
+                    ) {
+                        SettingsSurface {
+                            Toggle(isOn: iCloudSyncBinding) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Sync with iCloud")
+                                    Text(iCloudSyncDetail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .disabled(syncController.availability == .unavailable)
+                            .accessibilityIdentifier("settings-icloud-sync")
                         }
                     }
 
@@ -192,8 +227,34 @@ struct SettingsSheet: View {
         .onAppear {
             launchAtLoginController.refresh()
         }
+        .onChange(of: cameraLabelVisibility) { _, newValue in
+            syncController.pushCameraLabelVisibility(newValue)
+        }
+        .onChange(of: backgroundStreamingEnabled) { _, newValue in
+            syncController.pushBackgroundStreamingEnabled(newValue)
+        }
         .onDisappear {
             flushPendingSave()
+        }
+    }
+
+    private var iCloudSyncBinding: Binding<Bool> {
+        Binding(
+            get: { syncController.isEnabled },
+            set: { syncController.setEnabled($0) }
+        )
+    }
+
+    private var iCloudSyncDetail: String {
+        switch syncController.availability {
+        case .unavailable:
+            "iCloud sync is unavailable in this build"
+        case .signedOut:
+            "Sign in to iCloud in System Settings to sync across your Macs"
+        case .available:
+            syncController.isEnabled
+                ? "Syncs cameras, credentials, and settings across your Macs"
+                : "Cameras and settings are only stored on this Mac"
         }
     }
 
@@ -247,13 +308,22 @@ struct SettingsSheet: View {
     }
 
     private func remove(_ camera: Camera) {
+        let cameraID = camera.cameraID
+        dirtyCameraIDs.remove(cameraID)
         modelContext.delete(camera)
         saveChanges()
+        syncController.recordCameraDeletion(cameraID: cameraID)
     }
 
     private func duplicate(_ camera: Camera) {
         flushPendingSave()
-        modelContext.insert(camera.duplicate(among: cameras))
+        let copy = camera.duplicate(among: cameras)
+        copy.credentialVersion = syncController.copyCredentials(
+            from: camera.cameraID,
+            to: copy.cameraID
+        )
+        modelContext.insert(copy)
+        dirtyCameraIDs.insert(copy.cameraID)
         saveChanges()
     }
 
@@ -313,9 +383,15 @@ struct SettingsSheet: View {
     }
 
     private func saveChanges() {
+        let idsToPush = dirtyCameraIDs
+        dirtyCameraIDs.removeAll()
         do {
             try Persistence.save(modelContext)
+            if !idsToPush.isEmpty {
+                syncController.pushCameras(ids: idsToPush)
+            }
         } catch {
+            dirtyCameraIDs.formUnion(idsToPush)
             saveErrorMessage = error.localizedDescription
         }
     }
@@ -371,26 +447,35 @@ private struct SettingsSurface<Content: View>: View {
 
 private struct CameraRow: View {
     @Bindable var camera: Camera
+    @ObservedObject var syncController: ICloudSyncController
     var onRemove: () -> Void
     var onDuplicate: () -> Void
     var onChange: () -> Void
-    var onFlush: () -> Void
+    var onFlush: (Bool) -> Void
     @StateObject private var editor: CameraConfigurationEditor
     @FocusState private var addressFocused: Bool
 
     init(
         camera: Camera,
+        syncController: ICloudSyncController,
         onRemove: @escaping () -> Void,
         onDuplicate: @escaping () -> Void,
         onChange: @escaping () -> Void,
-        onFlush: @escaping () -> Void
+        onFlush: @escaping (Bool) -> Void
     ) {
         self.camera = camera
+        self.syncController = syncController
         self.onRemove = onRemove
         self.onDuplicate = onDuplicate
         self.onChange = onChange
         self.onFlush = onFlush
-        _editor = StateObject(wrappedValue: CameraConfigurationEditor(camera: camera))
+        _editor = StateObject(
+            wrappedValue: CameraConfigurationEditor(
+                camera: camera,
+                credentialStore: syncController.credentialStore,
+                synchronizesCredentials: { syncController.isActive }
+            )
+        )
     }
 
     var body: some View {
@@ -485,9 +570,17 @@ private struct CameraRow: View {
         .onChange(of: camera.isVisible) {
             onChange()
         }
+        .onChange(of: camera.credentialVersion) {
+            onChange()
+        }
+        .onChange(of: syncController.syncRevision) {
+            editor.reloadFromCamera()
+        }
+        .onChange(of: syncController.isEnabled) {
+            editor.reloadFromCamera()
+        }
         .onDisappear {
-            editor.flush()
-            onFlush()
+            onFlush(editor.flush())
         }
     }
 
