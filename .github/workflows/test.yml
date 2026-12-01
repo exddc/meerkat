@@ -1,0 +1,29 @@
+name: Tests
+
+on: pull_request
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  meerkat-tests:
+    name: MeerkatTests
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify pinned Xcode
+        run: |
+          "$DEVELOPER_DIR/usr/bin/xcodebuild" -version
+
+      - name: Build and run MeerkatTests
+        run: xcodebuild -project Meerkat.xcodeproj -scheme Meerkat -only-testing:MeerkatTests test

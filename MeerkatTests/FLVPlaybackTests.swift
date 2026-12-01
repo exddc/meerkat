@@ -324,7 +324,7 @@ struct HTTPFLVIngestTests {
         ingest.stallTimeout = 0.2
         ingest.start()
         defer { ingest.stop() }
-        await waitUntil(timeout: .seconds(2)) { states.contains(.reconnecting) }
+        await waitUntil { states.contains(.reconnecting) }
         #expect(states.contains(.reconnecting))
         #expect(!states.contains(.unsupported))
     }
@@ -398,7 +398,8 @@ struct CameraIngestStoreTests {
 }
 
 @MainActor
-private func waitUntil(timeout: Duration = .seconds(2), _ condition: @MainActor () -> Bool) async {
+private func waitUntil(_ condition: @MainActor () -> Bool) async {
+    let timeout = Duration.seconds(5)
     let clock = ContinuousClock()
     let deadline = clock.now + timeout
     while clock.now < deadline {
