@@ -10,6 +10,8 @@ final class Camera {
     var requiresAddressChange: Bool? = nil
     var sortIndex: Int
     var isVisible: Bool = true
+    var updatedAt: Date? = nil
+    var credentialVersion: UUID? = nil
 
     init(
         name: String,
@@ -30,13 +32,41 @@ final class Camera {
     }
 
     var playableStreamURL: URL? {
+        playableStreamURL()
+    }
+
+    func playableStreamURL(
+        using credentialStore: any CameraCredentialStoring = CameraCredentialStore.shared,
+        preferSynchronizable: Bool = ICloudSyncSettings.isEnabled()
+    ) -> URL? {
         guard requiresAddressChange != true,
               let parsed = URL(string: streamURLString),
               ["https", "rtsp"].contains(parsed.scheme?.lowercased()),
               let host = parsed.host, !host.isEmpty else {
             return nil
         }
-        return streamURL
+        if CameraURLCredentials.containsCredentials(in: streamURLString) {
+            return streamURL
+        }
+        guard authenticationRequired != false else {
+            return streamURL
+        }
+        let stored = credentialStore.load(
+            for: cameraID,
+            preferSynchronizable: preferSynchronizable
+        )
+        if authenticationRequired == true, stored == nil {
+            return nil
+        }
+        guard let stored else {
+            return streamURL
+        }
+        let resolvedString = CameraURLCredentials.applying(
+            stored.credentials,
+            to: streamURLString,
+            authenticationRequired: authenticationRequired
+        )
+        return URL(string: resolvedString)
     }
 
     func duplicate(among cameras: [Camera]) -> Camera {

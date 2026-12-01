@@ -144,6 +144,7 @@ final class MenuBarInteractionTests: XCTestCase {
         resetCameras(in: app, count: 0)
         XCTAssertTrue(app.staticTexts["settings-title"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.checkBoxes["settings-start-at-login"].exists)
+        XCTAssertTrue(app.checkBoxes["settings-icloud-sync"].exists)
         XCTAssertTrue(app.checkBoxes["settings-background-streaming"].exists)
         XCTAssertTrue(app.popUpButtons["settings-show-camera-labels"].exists)
         XCTAssertTrue(app.buttons["settings-check-for-updates"].exists)
@@ -215,6 +216,7 @@ final class MenuBarInteractionTests: XCTestCase {
     @MainActor
     private func launchApp() -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchEnvironment["MEERKAT_DISABLE_ICLOUD_SYNC"] = "1"
         app.launch()
         return app
     }

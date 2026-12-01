@@ -5,9 +5,16 @@ struct CameraIngestConfiguration: Equatable {
     let cameraID: UUID
     let url: URL?
 
-    init(camera: Camera) {
+    init(
+        camera: Camera,
+        credentialStore: any CameraCredentialStoring = CameraCredentialStore.shared,
+        preferSynchronizable: Bool = ICloudSyncSettings.isEnabled()
+    ) {
         cameraID = camera.cameraID
-        url = camera.playableStreamURL
+        url = camera.playableStreamURL(
+            using: credentialStore,
+            preferSynchronizable: preferSynchronizable
+        )
     }
 
     init(cameraID: UUID, url: URL?) {

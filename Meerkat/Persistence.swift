@@ -37,11 +37,20 @@ enum Persistence {
     }
 
     @MainActor
-    static func cameraIngestConfigurations() -> [CameraIngestConfiguration] {
+    static func cameraIngestConfigurations(
+        credentialStore: any CameraCredentialStoring = CameraCredentialStore.shared,
+        preferSynchronizable: Bool = ICloudSyncSettings.isEnabled()
+    ) -> [CameraIngestConfiguration] {
         let descriptor = FetchDescriptor<Camera>(sortBy: [SortDescriptor(\Camera.sortIndex)])
         return (try? container.mainContext.fetch(descriptor))?
             .filter(\.isVisible)
-            .map(CameraIngestConfiguration.init) ?? []
+            .map {
+                CameraIngestConfiguration(
+                    camera: $0,
+                    credentialStore: credentialStore,
+                    preferSynchronizable: preferSynchronizable
+                )
+            } ?? []
     }
 
     @MainActor
