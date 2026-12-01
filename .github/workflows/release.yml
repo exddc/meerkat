@@ -20,6 +20,8 @@ concurrency:
 jobs:
   release:
     runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,6 +45,10 @@ jobs:
             echo "version=$VERSION"
             echo "build=$BUILD"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Verify pinned Xcode
+        run: |
+          "$DEVELOPER_DIR/usr/bin/xcodebuild" -version
 
       - name: Import Developer ID certificate
         uses: apple-actions/import-codesign-certs@v7.0.0
