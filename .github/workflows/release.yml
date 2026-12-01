@@ -117,11 +117,7 @@ jobs:
           test -f build/Meerkat.xcarchive/Products/Applications/Meerkat.app/Contents/embedded.provisionprofile
           codesign --deep --strict --verify build/Meerkat.xcarchive/Products/Applications/Meerkat.app
 
-      - name: Create and notarize DMG
-        env:
-          NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
-          NOTARY_APP_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Create and sign DMG
         run: |
           APP="build/Meerkat.xcarchive/Products/Applications/Meerkat.app"
           SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
@@ -138,16 +134,18 @@ jobs:
             --sign "$CODESIGN_IDENTITY" "$APP"
           codesign --deep --strict --verify "$APP"
 
-          mkdir -p build/dmg
-          ditto "$APP" build/dmg/Meerkat.app
-          ln -s /Applications build/dmg/Applications
-          hdiutil create \
-            -volname Meerkat \
-            -srcfolder build/dmg \
-            -ov \
-            -format UDZO \
-            "build/Meerkat-${{ steps.meta.outputs.version }}.dmg"
+          pipx run --spec dmgbuild==1.6.7 dmgbuild \
+            -s scripts/dmg-settings.py \
+            -D "app=$APP" \
+            Meerkat "build/Meerkat-${{ steps.meta.outputs.version }}.dmg"
           codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "build/Meerkat-${{ steps.meta.outputs.version }}.dmg"
+
+      - name: Notarize DMG
+        env:
+          NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARY_APP_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
           set +e
           NOTARY_RESULT="$(xcrun notarytool submit \
             "build/Meerkat-${{ steps.meta.outputs.version }}.dmg" \
