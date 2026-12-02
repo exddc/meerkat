@@ -3,46 +3,11 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 56;
+	objectVersion = 77;
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A00000000000000000000001 /* AppInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000011 /* AppInfo.swift */; };
-		A00000000000000000000002 /* MeerkatApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000012 /* MeerkatApp.swift */; };
-		A00000000000000000000003 /* MenuBarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000013 /* MenuBarPanel.swift */; };
-		A00000000000000000000004 /* AppInfoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000014 /* AppInfoTests.swift */; };
-		A00000000000000000000005 /* MenuBarInteractionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000017 /* MenuBarInteractionTests.swift */; };
-		A00000000000000000000006 /* VideoTile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000019 /* VideoTile.swift */; };
-		A00000000000000000000008 /* Camera.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000001A /* Camera.swift */; };
-		A0000000000000000000000A /* CameraTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000001C /* CameraTests.swift */; };
-		A0000000000000000000000B /* SettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000001D /* SettingsSheet.swift */; };
-		A0000000000000000000000C /* VideoOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000001E /* VideoOverlay.swift */; };
-		A0000000000000000000000D /* Persistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000001F /* Persistence.swift */; };
-		C10000000000000000000001 /* LegacyCameraStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10000000000000000000002 /* LegacyCameraStore.swift */; };
-		A0000000000000000000000E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000001B /* Assets.xcassets */; };
-		A0000000000000000000000F /* CameraGridLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000025 /* CameraGridLayout.swift */; };
-		A00000000000000000000010 /* CameraGridLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000026 /* CameraGridLayoutTests.swift */; };
-		A00000000000000000000029 /* VideoPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000027 /* VideoPlayerView.swift */; };
-		A0000000000000000000002A /* CameraCertificateTrust.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000028 /* CameraCertificateTrust.swift */; };
-		B0000000000000000000000B /* FLVParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000001; };
-		B0000000000000000000000C /* AVCSampleBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000002; };
-		B0000000000000000000000D /* HTTPFLVIngest.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000003; };
-		B0000000000000000000000E /* PlaybackState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000004 /* PlaybackState.swift */; };
-		B00000000000000000000022 /* FLVPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000021 /* FLVPlaybackTests.swift */; };
-		C00000000000000000000001 /* CameraInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000002 /* CameraInput.swift */; };
-		C20000000000000000000001 /* ONVIFDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000002 /* ONVIFDiscovery.swift */; };
-		C20000000000000000000003 /* ONVIFDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000004 /* ONVIFDiscoveryTests.swift */; };
-		C30000000000000000000001 /* CameraCredentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000002 /* CameraCredentials.swift */; };
-		C30000000000000000000003 /* ICloudSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000004 /* ICloudSync.swift */; };
-		C30000000000000000000005 /* ICloudSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000006 /* ICloudSyncTests.swift */; };
-		C00000000000000000000003 /* CameraIngestStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000004 /* CameraIngestStore.swift */; };
-		D00000000000000000000001 /* UpdaterController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000002 /* UpdaterController.swift */; };
 		D00000000000000000000003 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = D00000000000000000000005 /* Sparkle */; };
-		E00000000000000000000001 /* LaunchAtLoginController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000003 /* LaunchAtLoginController.swift */; };
-		E00000000000000000000002 /* LaunchAtLoginControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000004 /* LaunchAtLoginControllerTests.swift */; };
-		F00000000000000000000001 /* CameraIngest.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000003 /* CameraIngest.swift */; };
-		F00000000000000000000002 /* RTSPIngest.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000004 /* RTSPIngest.swift */; };
-		F00000000000000000000005 /* RTSPPlaybackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000006 /* RTSPPlaybackTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -56,47 +21,41 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		A00000000000000000000011 /* AppInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppInfo.swift; sourceTree = "<group>"; };
-		A00000000000000000000012 /* MeerkatApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeerkatApp.swift; sourceTree = "<group>"; };
-		A00000000000000000000013 /* MenuBarPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarPanel.swift; sourceTree = "<group>"; };
-		A00000000000000000000014 /* AppInfoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppInfoTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000015 /* Meerkat.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Meerkat.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A00000000000000000000016 /* MeerkatTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MeerkatTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		A00000000000000000000017 /* MenuBarInteractionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarInteractionTests.swift; sourceTree = "<group>"; };
 		A00000000000000000000018 /* MeerkatUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MeerkatUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		A00000000000000000000019 /* VideoTile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTile.swift; sourceTree = "<group>"; };
-		A0000000000000000000001A /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
-		A0000000000000000000001C /* CameraTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraTests.swift; sourceTree = "<group>"; };
-		A0000000000000000000001D /* SettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSheet.swift; sourceTree = "<group>"; };
-		A0000000000000000000001E /* VideoOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoOverlay.swift; sourceTree = "<group>"; };
-		A0000000000000000000001B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		C10000000000000000000002 /* LegacyCameraStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyCameraStore.swift; sourceTree = "<group>"; };
-		A0000000000000000000001F /* Persistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Persistence.swift; sourceTree = "<group>"; };
-		A00000000000000000000025 /* CameraGridLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraGridLayout.swift; sourceTree = "<group>"; };
-		A00000000000000000000026 /* CameraGridLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraGridLayoutTests.swift; sourceTree = "<group>"; };
-		A00000000000000000000027 /* VideoPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerView.swift; sourceTree = "<group>"; };
-		A00000000000000000000028 /* CameraCertificateTrust.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraCertificateTrust.swift; sourceTree = "<group>"; };
-		B00000000000000000000001 /* FLVParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FLVParser.swift; sourceTree = "<group>"; };
-		B00000000000000000000002 /* AVCSampleBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVCSampleBuilder.swift; sourceTree = "<group>"; };
-		B00000000000000000000003 /* HTTPFLVIngest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPFLVIngest.swift; sourceTree = "<group>"; };
-		B00000000000000000000004 /* PlaybackState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackState.swift; sourceTree = "<group>"; };
-		B00000000000000000000021 /* FLVPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FLVPlaybackTests.swift; sourceTree = "<group>"; };
-		C00000000000000000000002 /* CameraInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraInput.swift; sourceTree = "<group>"; };
-		C20000000000000000000002 /* ONVIFDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ONVIFDiscovery.swift; sourceTree = "<group>"; };
-		C20000000000000000000004 /* ONVIFDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ONVIFDiscoveryTests.swift; sourceTree = "<group>"; };
-		C30000000000000000000002 /* CameraCredentials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraCredentials.swift; sourceTree = "<group>"; };
-		C30000000000000000000004 /* ICloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudSync.swift; sourceTree = "<group>"; };
-		C30000000000000000000006 /* ICloudSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudSyncTests.swift; sourceTree = "<group>"; };
-		C30000000000000000000007 /* Meerkat.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Meerkat.entitlements; sourceTree = "<group>"; };
-		C00000000000000000000004 /* CameraIngestStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraIngestStore.swift; sourceTree = "<group>"; };
-		D00000000000000000000002 /* UpdaterController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdaterController.swift; sourceTree = "<group>"; };
-		D00000000000000000000006 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		E00000000000000000000003 /* LaunchAtLoginController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchAtLoginController.swift; sourceTree = "<group>"; };
-		E00000000000000000000004 /* LaunchAtLoginControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchAtLoginControllerTests.swift; sourceTree = "<group>"; };
-		F00000000000000000000003 /* CameraIngest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraIngest.swift; sourceTree = "<group>"; };
-		F00000000000000000000004 /* RTSPIngest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RTSPIngest.swift; sourceTree = "<group>"; };
-		F00000000000000000000006 /* RTSPPlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RTSPPlaybackTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A10000000000000000000004 /* Exceptions for "Meerkat" folder in "Meerkat" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A00000000000000000000021 /* Meerkat */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		A10000000000000000000001 /* Meerkat */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A10000000000000000000004 /* Exceptions for "Meerkat" folder in "Meerkat" target */,
+			);
+			path = Meerkat;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000002 /* MeerkatTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MeerkatTests;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000003 /* MeerkatUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MeerkatUITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A00000000000000000000041 /* Frameworks */ = {
@@ -127,61 +86,11 @@
 		A00000000000000000000050 = {
 			isa = PBXGroup;
 			children = (
-				A00000000000000000000051 /* Meerkat */,
-				A00000000000000000000052 /* MeerkatTests */,
-				A00000000000000000000054 /* MeerkatUITests */,
+				A10000000000000000000001 /* Meerkat */,
+				A10000000000000000000002 /* MeerkatTests */,
+				A10000000000000000000003 /* MeerkatUITests */,
 				A00000000000000000000053 /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		A00000000000000000000051 /* Meerkat */ = {
-			isa = PBXGroup;
-			children = (
-				A00000000000000000000011 /* AppInfo.swift */,
-				D00000000000000000000006 /* Info.plist */,
-				C30000000000000000000007 /* Meerkat.entitlements */,
-				A0000000000000000000001B /* Assets.xcassets */,
-				A0000000000000000000001A /* Camera.swift */,
-				C30000000000000000000002 /* CameraCredentials.swift */,
-				C00000000000000000000002 /* CameraInput.swift */,
-				C20000000000000000000002 /* ONVIFDiscovery.swift */,
-				C30000000000000000000004 /* ICloudSync.swift */,
-				C00000000000000000000004 /* CameraIngestStore.swift */,
-				F00000000000000000000003 /* CameraIngest.swift */,
-				A00000000000000000000028 /* CameraCertificateTrust.swift */,
-				B00000000000000000000003 /* HTTPFLVIngest.swift */,
-				F00000000000000000000004 /* RTSPIngest.swift */,
-				B00000000000000000000002 /* AVCSampleBuilder.swift */,
-				B00000000000000000000001 /* FLVParser.swift */,
-				B00000000000000000000004 /* PlaybackState.swift */,
-				E00000000000000000000003 /* LaunchAtLoginController.swift */,
-				A00000000000000000000025 /* CameraGridLayout.swift */,
-				A00000000000000000000012 /* MeerkatApp.swift */,
-				A00000000000000000000013 /* MenuBarPanel.swift */,
-				C10000000000000000000002 /* LegacyCameraStore.swift */,
-				A0000000000000000000001F /* Persistence.swift */,
-				A0000000000000000000001D /* SettingsSheet.swift */,
-				D00000000000000000000002 /* UpdaterController.swift */,
-				A0000000000000000000001E /* VideoOverlay.swift */,
-				A00000000000000000000027 /* VideoPlayerView.swift */,
-				A00000000000000000000019 /* VideoTile.swift */,
-			);
-			path = Meerkat;
-			sourceTree = "<group>";
-		};
-		A00000000000000000000052 /* MeerkatTests */ = {
-			isa = PBXGroup;
-			children = (
-				A00000000000000000000014 /* AppInfoTests.swift */,
-				A0000000000000000000001C /* CameraTests.swift */,
-				C30000000000000000000006 /* ICloudSyncTests.swift */,
-				C20000000000000000000004 /* ONVIFDiscoveryTests.swift */,
-				B00000000000000000000021 /* FLVPlaybackTests.swift */,
-				A00000000000000000000026 /* CameraGridLayoutTests.swift */,
-				E00000000000000000000004 /* LaunchAtLoginControllerTests.swift */,
-				F00000000000000000000006 /* RTSPPlaybackTests.swift */,
-			);
-			path = MeerkatTests;
 			sourceTree = "<group>";
 		};
 		A00000000000000000000053 /* Products */ = {
@@ -192,14 +101,6 @@
 				A00000000000000000000018 /* MeerkatUITests.xctest */,
 			);
 			name = Products;
-			sourceTree = "<group>";
-		};
-		A00000000000000000000054 /* MeerkatUITests */ = {
-			isa = PBXGroup;
-			children = (
-				A00000000000000000000017 /* MenuBarInteractionTests.swift */,
-			);
-			path = MeerkatUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -216,6 +117,9 @@
 			buildRules = (
 			);
 			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000001 /* Meerkat */,
 			);
 			name = Meerkat;
 			packageProductDependencies = (
@@ -238,6 +142,9 @@
 			dependencies = (
 				A00000000000000000000032 /* PBXTargetDependency */,
 			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000002 /* MeerkatTests */,
+			);
 			name = MeerkatTests;
 			productName = MeerkatTests;
 			productReference = A00000000000000000000016 /* MeerkatTests.xctest */;
@@ -255,6 +162,9 @@
 			);
 			dependencies = (
 				A00000000000000000000034 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000003 /* MeerkatUITests */,
 			);
 			name = MeerkatUITests;
 			productName = MeerkatUITests;
@@ -285,7 +195,6 @@
 				};
 			};
 			buildConfigurationList = A00000000000000000000060 /* Build configuration list for PBXProject "Meerkat" */;
-			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -293,9 +202,11 @@
 				Base,
 			);
 			mainGroup = A00000000000000000000050;
+			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				D00000000000000000000004 /* XCRemoteSwiftPackageReference "Sparkle" */,
 			);
+			preferredProjectObjectVersion = 77;
 			productRefGroup = A00000000000000000000053 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -312,7 +223,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A0000000000000000000000E /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -337,31 +247,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A00000000000000000000001 /* AppInfo.swift in Sources */,
-				A00000000000000000000008 /* Camera.swift in Sources */,
-				C30000000000000000000001 /* CameraCredentials.swift in Sources */,
-				C00000000000000000000001 /* CameraInput.swift in Sources */,
-				C20000000000000000000001 /* ONVIFDiscovery.swift in Sources */,
-				C30000000000000000000003 /* ICloudSync.swift in Sources */,
-				C00000000000000000000003 /* CameraIngestStore.swift in Sources */,
-				F00000000000000000000001 /* CameraIngest.swift in Sources */,
-				A0000000000000000000002A /* CameraCertificateTrust.swift in Sources */,
-				B0000000000000000000000D /* HTTPFLVIngest.swift in Sources */,
-				F00000000000000000000002 /* RTSPIngest.swift in Sources */,
-				B0000000000000000000000C /* AVCSampleBuilder.swift in Sources */,
-				B0000000000000000000000B /* FLVParser.swift in Sources */,
-				B0000000000000000000000E /* PlaybackState.swift in Sources */,
-				E00000000000000000000001 /* LaunchAtLoginController.swift in Sources */,
-				A0000000000000000000000F /* CameraGridLayout.swift in Sources */,
-				A00000000000000000000002 /* MeerkatApp.swift in Sources */,
-				C10000000000000000000001 /* LegacyCameraStore.swift in Sources */,
-				A0000000000000000000000D /* Persistence.swift in Sources */,
-				A00000000000000000000003 /* MenuBarPanel.swift in Sources */,
-				A0000000000000000000000B /* SettingsSheet.swift in Sources */,
-				D00000000000000000000001 /* UpdaterController.swift in Sources */,
-				A0000000000000000000000C /* VideoOverlay.swift in Sources */,
-				A00000000000000000000029 /* VideoPlayerView.swift in Sources */,
-				A00000000000000000000006 /* VideoTile.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -369,14 +254,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A00000000000000000000004 /* AppInfoTests.swift in Sources */,
-				A0000000000000000000000A /* CameraTests.swift in Sources */,
-				C30000000000000000000005 /* ICloudSyncTests.swift in Sources */,
-				C20000000000000000000003 /* ONVIFDiscoveryTests.swift in Sources */,
-				B00000000000000000000022 /* FLVPlaybackTests.swift in Sources */,
-				A00000000000000000000010 /* CameraGridLayoutTests.swift in Sources */,
-				E00000000000000000000002 /* LaunchAtLoginControllerTests.swift in Sources */,
-				F00000000000000000000005 /* RTSPPlaybackTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -384,7 +261,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A00000000000000000000005 /* MenuBarInteractionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -604,8 +480,6 @@
 			productName = Sparkle;
 		};
 /* End XCSwiftPackageProductDependency section */
-
-
 	};
 	rootObject = A00000000000000000000020 /* Project object */;
 }
