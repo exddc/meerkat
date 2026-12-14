@@ -71,6 +71,35 @@ struct FLVPlaybackTests {
         let attachments = try #require(CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]])
         #expect(attachments[0][kCMSampleAttachmentKey_DisplayImmediately as String] == nil)
         #expect(attachments[0][kCMSampleAttachmentKey_NotSync as String] as? Bool == false)
+        #expect(sample.isSyncSample)
+        #expect(!sample.displayImmediately)
+        sample.displayImmediately = true
+        #expect(sample.displayImmediately)
+    }
+
+    @Test func compactsBufferAcrossLargeMultiChunkStreams() throws {
+        var parser = FLVParser()
+        var builder = AVCSampleBuilder()
+        _ = try builder.sample(for: sequence())
+        let bigPayload = Data([0x17, 1, 0, 0, 0, 0, 0, 0x40, 0x00]) + Data(repeating: 0x65, count: 16 * 1024)
+        var stream = header
+        for index in 0..<8 {
+            stream.append(tag(bigPayload, timestamp: UInt32(index * 33)))
+        }
+
+        var timestamps = [UInt32]()
+        var offset = 0
+        while offset < stream.count {
+            let end = min(offset + 5_000, stream.count)
+            for parsedTag in try parser.append(Data(stream[offset..<end])) {
+                #expect(parsedTag.payload == bigPayload)
+                let sample = try #require(try builder.sample(for: parsedTag))
+                #expect(sample.isSyncSample)
+                timestamps.append(parsedTag.timestamp)
+            }
+            offset = end
+        }
+        #expect(timestamps == (0..<8).map { UInt32($0 * 33) })
     }
 
     @Test func waitsForIDRAndRejectsTruncatedNAL() throws {

@@ -112,6 +112,59 @@ struct RTSPPlaybackTests {
         #expect(sample.isSyncSample)
         #expect(CMSampleBufferGetDecodeTimeStamp(sample) == CMTime(value: 100, timescale: 1000))
         #expect(CMSampleBufferGetFormatDescription(sample) != nil)
+
+        let block = try #require(CMSampleBufferGetDataBuffer(sample))
+        var bytes = Data(count: 6)
+        #expect(bytes.withUnsafeMutableBytes {
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: 6, destination: $0.baseAddress!)
+        } == noErr)
+        #expect(bytes == Data([0, 0, 0, 2, 0x65, 0x88]))
+
+        let delta = try #require(try builder.sample(for: RTPH264Frame(
+            timestamp: 12_000,
+            nalUnits: [Data([0x00, 0x00, 0x41, 0x99, 0xaa]).dropFirst(2)]
+        )))
+        #expect(!delta.isSyncSample)
+
+        var invalidBuilder = RTPH264SampleBuilder()
+        invalidBuilder.setParameterSets(sps: Data([0x65, 0x01, 0x02, 0x03]), pps: pps)
+        #expect(throws: RTSPError.self) {
+            try invalidBuilder.sample(for: RTPH264Frame(timestamp: 9_000, nalUnits: [Data([0x65, 0x88])]))
+        }
+    }
+
+    @Test func parserCompactsReadCursorAcrossLargeInterleavedTrafficAndResponses() throws {
+        var parser = RTSPMessageParser()
+        let packetPayload = Data(repeating: 0xab, count: 1_200)
+        let rtpPacket = rtp(sequence: 1, timestamp: 90, marker: true, payload: packetPayload)
+        let interleaved = Data([0x24, 0, UInt8(rtpPacket.count >> 8), UInt8(rtpPacket.count & 0xff)]) + rtpPacket
+        let keepaliveResponse = Data("RTSP/1.0 200 OK\r\nCSeq: 4\r\n\r\n".utf8)
+
+        var stream = Data()
+        for _ in 0..<70 {
+            stream.append(interleaved)
+        }
+        stream.append(keepaliveResponse)
+
+        var interleavedCount = 0
+        var responses = [RTSPResponse]()
+        var offset = 0
+        while offset < stream.count {
+            let end = min(offset + 4_096, stream.count)
+            for event in try parser.append(Data(stream[offset..<end])) {
+                switch event {
+                case .interleaved(let channel, let packet):
+                    #expect(channel == 0)
+                    #expect(packet == rtpPacket)
+                    interleavedCount += 1
+                case .response(let response):
+                    responses.append(response)
+                }
+            }
+            offset = end
+        }
+        #expect(interleavedCount == 70)
+        #expect(responses == [RTSPResponse(statusCode: 200, headers: ["cseq": "4"], body: Data())])
     }
 
     @MainActor
