@@ -393,29 +393,30 @@ struct RTSPAuthentication {
 
 struct RTSPMessageParser {
     private static let maximumBufferedBytes = 1024 * 1024
-    private var buffer = Data()
+    private static let headerDelimiter = Data("\r\n\r\n".utf8)
+    private var buffer = CompactingByteBuffer()
 
     mutating func append(_ data: Data) throws -> [RTSPEvent] {
         buffer.append(data)
-        guard buffer.count <= Self.maximumBufferedBytes else { throw RTSPError.invalidMessage }
+        guard buffer.unreadCount <= Self.maximumBufferedBytes else { throw RTSPError.invalidMessage }
         var events = [RTSPEvent]()
-        var offset = 0
-        defer { if offset > 0 { buffer = Data(buffer.dropFirst(offset)) } }
+        var offset = buffer.readOffset
+        defer { buffer.consume(to: offset) }
         while offset < buffer.count {
-            if buffer[offset] == 0x24 {
+            if buffer.byte(at: offset) == 0x24 {
                 guard buffer.count - offset >= 4 else { break }
                 let size = Int(buffer.integer(at: offset + 2, count: 2))
                 guard buffer.count - offset >= size + 4 else { break }
                 events.append(.interleaved(
-                    channel: buffer[offset + 1],
-                    packet: buffer.subdata(in: (offset + 4)..<(offset + size + 4))
+                    channel: buffer.byte(at: offset + 1),
+                    packet: buffer.slice((offset + 4)..<(offset + 4 + size))
                 ))
                 offset += size + 4
                 continue
             }
 
-            guard let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8), in: offset..<buffer.count) else { break }
-            let headerData = buffer[offset..<headerEnd.lowerBound]
+            guard let headerEnd = buffer.range(of: Self.headerDelimiter, from: offset) else { break }
+            let headerData = buffer.slice(offset..<headerEnd.lowerBound)
             guard let header = String(data: headerData, encoding: .utf8) else {
                 throw RTSPError.invalidMessage
             }
@@ -438,15 +439,15 @@ struct RTSPMessageParser {
                   contentLength >= 0, contentLength <= Self.maximumBufferedBytes else {
                 throw RTSPError.invalidMessage
             }
-            let bodyStart = headerEnd.upperBound
-            guard buffer.count >= bodyStart + contentLength else { break }
-            let body = buffer.subdata(in: bodyStart..<(bodyStart + contentLength))
+            let bodyStartOffset = headerEnd.upperBound
+            guard buffer.count >= bodyStartOffset + contentLength else { break }
+            let body = buffer.slice(bodyStartOffset..<(bodyStartOffset + contentLength))
             events.append(.response(RTSPResponse(
                 statusCode: statusCode,
                 headers: headers,
                 body: body
             )))
-            offset = bodyStart + contentLength
+            offset = bodyStartOffset + contentLength
         }
         return events
     }
@@ -523,24 +524,26 @@ struct RTPH264Frame: Equatable {
 struct RTPH264Depacketizer {
     private var timestamp: UInt32?
     private var nalUnits = [Data]()
-    private var fragment: Data?
+    private var fragment = Data()
+    private var hasFragment = false
     private var lastSequence: UInt16?
 
     mutating func append(_ packet: Data) throws -> RTPH264Frame? {
-        guard packet.count >= 12, packet[0] >> 6 == 2 else { throw RTSPError.invalidRTP }
-        let marker = packet[1] & 0x80 != 0
+        guard packet.count >= 12, packet.byte(at: 0) >> 6 == 2 else { throw RTSPError.invalidRTP }
+        let firstByte = packet.byte(at: 0)
+        let marker = packet.byte(at: 1) & 0x80 != 0
         let sequence = UInt16(packet.integer(at: 2, count: 2))
         let packetTimestamp = UInt32(packet.integer(at: 4, count: 4))
-        var offset = 12 + Int(packet[0] & 0x0f) * 4
+        var offset = 12 + Int(firstByte & 0x0f) * 4
         guard offset <= packet.count else { throw RTSPError.invalidRTP }
-        if packet[0] & 0x10 != 0 {
+        if firstByte & 0x10 != 0 {
             guard offset + 4 <= packet.count else { throw RTSPError.invalidRTP }
             let extensionWords = Int(packet.integer(at: offset + 2, count: 2))
             offset += 4 + extensionWords * 4
             guard offset <= packet.count else { throw RTSPError.invalidRTP }
         }
         var payloadEnd = packet.count
-        if packet[0] & 0x20 != 0 {
+        if firstByte & 0x20 != 0 {
             guard let padding = packet.last, padding > 0, Int(padding) <= payloadEnd - offset else {
                 throw RTSPError.invalidRTP
             }
@@ -556,11 +559,12 @@ struct RTPH264Depacketizer {
             resetFrame()
         }
         timestamp = packetTimestamp
-        let payload = packet.subdata(in: offset..<payloadEnd)
-        try appendPayload(payload)
+        let baseIndex = packet.startIndex
+        let payload = packet[(baseIndex + offset)..<(baseIndex + payloadEnd)]
+        try appendPayload(payload, detachSlice: !marker)
 
         guard marker else { return nil }
-        guard fragment == nil, !nalUnits.isEmpty else {
+        guard !hasFragment, !nalUnits.isEmpty else {
             resetFrame()
             return nil
         }
@@ -569,36 +573,43 @@ struct RTPH264Depacketizer {
         return frame
     }
 
-    private mutating func appendPayload(_ payload: Data) throws {
-        let type = payload[0] & 0x1f
+    private mutating func appendPayload(_ payload: Data, detachSlice: Bool) throws {
+        let firstByte = payload.byte(at: 0)
+        let type = firstByte & 0x1f
         switch type {
         case 1...23:
-            fragment = nil
-            nalUnits.append(payload)
+            hasFragment = false
+            nalUnits.append(detachSlice ? Data(payload) : payload)
         case 24:
-            fragment = nil
+            hasFragment = false
             var offset = 1
+            let baseIndex = payload.startIndex
             while offset < payload.count {
                 guard offset + 2 <= payload.count else { throw RTSPError.invalidRTP }
                 let size = Int(payload.integer(at: offset, count: 2))
                 offset += 2
                 guard size > 0, offset + size <= payload.count else { throw RTSPError.invalidRTP }
-                nalUnits.append(payload.subdata(in: offset..<(offset + size)))
+                let nal = payload[(baseIndex + offset)..<(baseIndex + offset + size)]
+                nalUnits.append(detachSlice ? Data(nal) : nal)
                 offset += size
             }
         case 28:
             guard payload.count >= 2 else { throw RTSPError.invalidRTP }
-            let start = payload[1] & 0x80 != 0
-            let end = payload[1] & 0x40 != 0
+            let secondByte = payload.byte(at: 1)
+            let start = secondByte & 0x80 != 0
+            let end = secondByte & 0x40 != 0
             if start {
-                let header = (payload[0] & 0xe0) | (payload[1] & 0x1f)
-                fragment = Data([header]) + payload.dropFirst(2)
-            } else if fragment != nil {
-                fragment?.append(payload.dropFirst(2))
+                let header = (firstByte & 0xe0) | (secondByte & 0x1f)
+                fragment.removeAll(keepingCapacity: true)
+                fragment.append(header)
+                fragment.append(payload.dropFirst(2))
+                hasFragment = true
+            } else if hasFragment {
+                fragment.append(payload.dropFirst(2))
             }
-            if end, let fragment {
+            if end, hasFragment {
                 nalUnits.append(fragment)
-                self.fragment = nil
+                hasFragment = false
             }
         default:
             throw RTSPError.unsupportedPacketization
@@ -608,7 +619,8 @@ struct RTPH264Depacketizer {
     private mutating func resetFrame() {
         timestamp = nil
         nalUnits.removeAll(keepingCapacity: true)
-        fragment = nil
+        fragment.removeAll(keepingCapacity: true)
+        hasFragment = false
     }
 }
 
@@ -622,59 +634,55 @@ struct RTPH264SampleBuilder {
     private var lastTimestamp: UInt32?
 
     mutating func setParameterSets(sps: Data?, pps: Data?) {
-        if let sps { self.sps = sps }
-        if let pps { self.pps = pps }
+        if let sps, self.sps != sps { self.sps = Data(sps) }
+        if let pps, self.pps != pps { self.pps = Data(pps) }
     }
 
     mutating func sample(for frame: RTPH264Frame) throws -> CMSampleBuffer? {
         var videoNALs = [Data]()
+        videoNALs.reserveCapacity(frame.nalUnits.count)
+        var keyframe = false
         for nal in frame.nalUnits where !nal.isEmpty {
-            switch nal[0] & 0x1f {
-            case 7: sps = nal
-            case 8: pps = nal
+            switch nal.byte(at: 0) & 0x1f {
+            case 7:
+                if sps != nal { sps = Data(nal) }
+            case 8:
+                if pps != nal { pps = Data(nal) }
             case 9: break
-            default: videoNALs.append(nal)
+            case 5:
+                keyframe = true
+                videoNALs.append(nal)
+            default:
+                videoNALs.append(nal)
             }
         }
         try configureIfNeeded()
         guard !videoNALs.isEmpty else { return nil }
-        let keyframe = videoNALs.contains { $0[0] & 0x1f == 5 }
-        var payload = Data([keyframe ? 0x17 : 0x27, 1, 0, 0, 0])
-        for nal in videoNALs {
-            guard nal.count <= Int(UInt32.max) else { throw RTSPError.invalidRTP }
-            payload.append(contentsOf: withUnsafeBytes(of: UInt32(nal.count).bigEndian, Array.init))
-            payload.append(nal)
-        }
         if let lastTimestamp, frame.timestamp < lastTimestamp,
            lastTimestamp - frame.timestamp > UInt32.max / 2 {
             timestampEpoch += 1 << 32
         }
         lastTimestamp = frame.timestamp
         let milliseconds = UInt32(((timestampEpoch + UInt64(frame.timestamp)) / 90) & UInt64(UInt32.max))
-        return try builder.sample(for: FLVTag(
-            type: FLVTag.video,
+        return try builder.sample(
+            nalUnits: videoNALs,
             timestamp: milliseconds,
-            payload: payload
-        ))
+            isKeyframe: keyframe
+        )
     }
 
     private mutating func configureIfNeeded() throws {
         guard let sps, let pps, !sps.isEmpty, !pps.isEmpty,
               sps != configuredSPS || pps != configuredPPS else { return }
-        guard sps.count <= Int(UInt16.max), pps.count <= Int(UInt16.max), sps.count >= 4 else {
+        guard sps.count <= Int(UInt16.max), pps.count <= Int(UInt16.max), sps.count >= 4,
+              sps.byte(at: 0) & 0x1f == 7, pps.byte(at: 0) & 0x1f == 8 else {
             throw RTSPError.invalidSDP
         }
-        var configuration = Data([1, sps[1], sps[2], sps[3], 0xff, 0xe1])
-        configuration.append(contentsOf: withUnsafeBytes(of: UInt16(sps.count).bigEndian, Array.init))
-        configuration.append(sps)
-        configuration.append(1)
-        configuration.append(contentsOf: withUnsafeBytes(of: UInt16(pps.count).bigEndian, Array.init))
-        configuration.append(pps)
-        _ = try builder.sample(for: FLVTag(
-            type: FLVTag.video,
-            timestamp: 0,
-            payload: Data([0x17, 0, 0, 0, 0]) + configuration
-        ))
+        do {
+            try builder.configure(sps: sps, pps: pps)
+        } catch {
+            throw RTSPError.invalidSDP
+        }
         configuredSPS = sps
         configuredPPS = pps
     }

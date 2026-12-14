@@ -253,39 +253,45 @@ private enum SampleBufferDisplayError: Error {
 
 extension CMSampleBuffer {
     var isSyncSample: Bool {
-        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(
-            self,
-            createIfNecessary: false
-        ) as? [[String: Any]], let attachment = attachments.first else {
-            return true
-        }
-        return attachment[kCMSampleAttachmentKey_NotSync as String] as? Bool != true
+        booleanAttachment(forKey: kCMSampleAttachmentKey_NotSync) != true
     }
 
     var displayImmediately: Bool {
         get {
-            guard let attachments = CMSampleBufferGetSampleAttachmentsArray(
-                self,
-                createIfNecessary: false
-            ) as? [[String: Any]], let attachment = attachments.first else {
-                return false
-            }
-            return attachment[kCMSampleAttachmentKey_DisplayImmediately as String] as? Bool == true
+            booleanAttachment(forKey: kCMSampleAttachmentKey_DisplayImmediately) == true
         }
         set {
             guard let attachments = CMSampleBufferGetSampleAttachmentsArray(
                 self,
                 createIfNecessary: true
-            ) else { return }
-            let dictionary = unsafeBitCast(
-                CFArrayGetValueAtIndex(attachments, 0),
-                to: CFMutableDictionary.self
-            )
+            ), CFArrayGetCount(attachments) > 0,
+                  let rawDictionary = CFArrayGetValueAtIndex(attachments, 0) else { return }
+            let dictionary = Unmanaged<CFMutableDictionary>.fromOpaque(rawDictionary).takeUnretainedValue()
             CFDictionarySetValue(
                 dictionary,
                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
                 Unmanaged.passUnretained(newValue ? kCFBooleanTrue : kCFBooleanFalse).toOpaque()
             )
         }
+    }
+
+    @inline(__always)
+    private func booleanAttachment(forKey key: CFString) -> Bool? {
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(
+            self,
+            createIfNecessary: false
+        ), CFArrayGetCount(attachments) > 0,
+              let rawDictionary = CFArrayGetValueAtIndex(attachments, 0) else {
+            return nil
+        }
+        let dictionary = Unmanaged<CFDictionary>.fromOpaque(rawDictionary).takeUnretainedValue()
+        guard let rawValue = CFDictionaryGetValue(dictionary, Unmanaged.passUnretained(key).toOpaque()) else {
+            return nil
+        }
+        let cfObject = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeUnretainedValue()
+        if CFGetTypeID(cfObject) == CFBooleanGetTypeID() {
+            return CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(rawValue).takeUnretainedValue())
+        }
+        return (cfObject as? NSNumber)?.boolValue
     }
 }
