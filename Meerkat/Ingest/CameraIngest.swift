@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 
 @MainActor
 protocol CameraIngest: AnyObject {
@@ -21,25 +22,29 @@ struct AVCGOPBuffer {
         self.maximumBytes = maximumBytes
     }
 
-    mutating func append(_ sample: CMSampleBuffer) {
+    @discardableResult
+    mutating func append(_ sample: CMSampleBuffer) -> [CMSampleBuffer] {
         let size = CMSampleBufferGetTotalSampleSize(sample)
         if sample.isSyncSample {
+            let evicted = samples
             guard size <= maximumBytes else {
                 reset()
-                return
+                return evicted
             }
             samples = [sample]
             byteCount = size
-            return
+            return evicted
         }
 
-        guard !samples.isEmpty else { return }
+        guard !samples.isEmpty else { return [] }
         guard byteCount + size <= maximumBytes else {
+            let evicted = samples
             reset()
-            return
+            return evicted
         }
         samples.append(sample)
         byteCount += size
+        return []
     }
 
     mutating func reset() {
@@ -48,27 +53,199 @@ struct AVCGOPBuffer {
     }
 }
 
+struct SendableSampleBatch: @unchecked Sendable {
+    var samples: [CMSampleBuffer]
+}
+
+func makeStallWatchdog(
+    queue: DispatchQueue,
+    stallTimeout: TimeInterval,
+    onTick: @escaping @Sendable () -> Void
+) -> DispatchSourceTimer {
+    let tick = min(1, max(stallTimeout / 5, 0.05))
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(
+        deadline: .now() + tick,
+        repeating: tick,
+        leeway: .milliseconds(Int(min(tick * 100, 100)))
+    )
+    timer.setEventHandler(handler: onTick)
+    timer.resume()
+    return timer
+}
+
 @MainActor
 final class SampleBufferDisplaySink {
-    static let maximumPendingBytes = 4 * 1024 * 1024
-    static let maximumGOPBytes = 1024 * 1024
+    nonisolated static let maximumPendingBytes = 4 * 1024 * 1024
+    nonisolated static let maximumGOPBytes = 1024 * 1024
     static let displayLead = CMTime(value: 50, timescale: 1000)
 
-    var maximumPendingBytes = SampleBufferDisplaySink.maximumPendingBytes
-    private(set) var enqueuedSampleCount = 0
-    var bufferedSampleCount: Int { gop.samples.count }
-    var bufferedByteCount: Int { gop.byteCount }
+    private struct SharedState: @unchecked Sendable {
+        var session: UInt64 = 0
+        var gop = AVCGOPBuffer(maximumBytes: SampleBufferDisplaySink.maximumGOPBytes)
+        var hasDisplay = false
+        var reportedPlaying = false
+        var incoming = [CMSampleBuffer]()
+        var incomingBytes = 0
+        var maximumPendingBytes = SampleBufferDisplaySink.maximumPendingBytes
+        var overflowed = false
+        var drainScheduled = false
+    }
 
-    private var gop = AVCGOPBuffer(maximumBytes: SampleBufferDisplaySink.maximumGOPBytes)
+    var maximumPendingBytes = SampleBufferDisplaySink.maximumPendingBytes {
+        didSet {
+            let limit = maximumPendingBytes
+            shared.withLock { $0.maximumPendingBytes = limit }
+        }
+    }
+    private(set) var enqueuedSampleCount = 0
+    var bufferedSampleCount: Int { shared.withLock { $0.gop.samples.count } }
+    var bufferedByteCount: Int { shared.withLock { $0.gop.byteCount } }
+
+    private let shared = OSAllocatedUnfairLock(initialState: SharedState())
     private var display: DisplayContext?
+    private var rendererObservers = [NSObjectProtocol]()
     private var pendingSamples = [CMSampleBuffer]()
     private var pendingBytes = 0
     private var requestingMedia = false
     private var onStateChange: ((PlaybackState) -> Void)?
+    private let onPlaying: () -> Void
     private let onFailure: (PlaybackState) -> Void
 
-    init(onFailure: @escaping (PlaybackState) -> Void) {
+    init(
+        onPlaying: @escaping () -> Void = {},
+        onFailure: @escaping (PlaybackState) -> Void
+    ) {
+        self.onPlaying = onPlaying
         self.onFailure = onFailure
+    }
+
+    func beginSession() -> UInt64 {
+        let evicted = shared.withLock { state -> SendableSampleBatch in
+            state.session &+= 1
+            state.reportedPlaying = false
+            state.overflowed = false
+            state.drainScheduled = false
+            let oldIncoming = state.incoming
+            state.incoming.removeAll(keepingCapacity: true)
+            state.incomingBytes = 0
+            return SendableSampleBatch(samples: oldIncoming)
+        }
+        withExtendedLifetime(evicted) {}
+        return shared.withLock { $0.session }
+    }
+
+    nonisolated func enqueueFromBackground(
+        _ batch: SendableSampleBatch,
+        session: UInt64
+    ) {
+        let (shouldReportPlaying, shouldScheduleDrain) = bufferFromBackground(batch, session: session)
+        guard shouldReportPlaying || shouldScheduleDrain else { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.deliverBackgroundUpdate(
+                    session: session,
+                    reportPlaying: shouldReportPlaying,
+                    shouldDrain: shouldScheduleDrain
+                )
+            }
+        }
+    }
+
+    nonisolated func bufferFromBackground(
+        _ batch: SendableSampleBatch,
+        session: UInt64
+    ) -> (reportPlaying: Bool, shouldDrain: Bool) {
+        guard !batch.samples.isEmpty else { return (false, false) }
+        let (shouldReportPlaying, shouldScheduleDrain, evicted) = shared.withLock {
+            state -> (Bool, Bool, SendableSampleBatch) in
+            guard state.session == session else {
+                return (false, false, SendableSampleBatch(samples: []))
+            }
+            var evicted = [CMSampleBuffer]()
+            for sample in batch.samples {
+                let replaced = state.gop.append(sample)
+                if !replaced.isEmpty {
+                    evicted.append(contentsOf: replaced)
+                }
+                if state.hasDisplay, !state.overflowed {
+                    let size = CMSampleBufferGetTotalSampleSize(sample)
+                    if state.incomingBytes + size > state.maximumPendingBytes {
+                        evicted.append(contentsOf: state.incoming)
+                        state.incoming.removeAll(keepingCapacity: false)
+                        state.incomingBytes = 0
+                        state.overflowed = true
+                    } else {
+                        state.incoming.append(sample)
+                        state.incomingBytes += size
+                    }
+                }
+            }
+            let reportPlaying = !state.reportedPlaying && !state.gop.samples.isEmpty
+            if reportPlaying {
+                state.reportedPlaying = true
+            }
+            let needsDrain = state.hasDisplay && (!state.incoming.isEmpty || state.overflowed)
+            let scheduleDrain = needsDrain && !state.drainScheduled
+            if scheduleDrain {
+                state.drainScheduled = true
+            }
+            return (reportPlaying, scheduleDrain, SendableSampleBatch(samples: evicted))
+        }
+        withExtendedLifetime(evicted) {}
+        return (shouldReportPlaying, shouldScheduleDrain)
+    }
+
+    func drainIncoming(session: UInt64) throws {
+        let (batch, overflowed, evicted) = shared.withLock {
+            state -> (SendableSampleBatch, Bool, SendableSampleBatch) in
+            guard state.session == session else {
+                return (SendableSampleBatch(samples: []), false, SendableSampleBatch(samples: []))
+            }
+            state.drainScheduled = false
+            guard state.hasDisplay else {
+                let stale = state.incoming
+                state.incoming.removeAll(keepingCapacity: true)
+                state.incomingBytes = 0
+                state.overflowed = false
+                return (SendableSampleBatch(samples: []), false, SendableSampleBatch(samples: stale))
+            }
+            let didOverflow = state.overflowed
+            state.overflowed = false
+            let items = state.incoming
+            state.incoming.removeAll(keepingCapacity: true)
+            state.incomingBytes = 0
+            return (SendableSampleBatch(samples: items), didOverflow, SendableSampleBatch(samples: []))
+        }
+        withExtendedLifetime(evicted) {}
+        if overflowed {
+            onFailure(.reconnecting)
+            return
+        }
+        for sample in batch.samples {
+            guard display != nil, shared.withLock({ $0.session == session }) else { return }
+            try queue(sample)
+        }
+    }
+
+    private func deliverBackgroundUpdate(session: UInt64, reportPlaying: Bool, shouldDrain: Bool) {
+        guard shared.withLock({ $0.session == session }) else { return }
+        if shouldDrain {
+            if rendererFailed {
+                onFailure(.reconnecting)
+                return
+            }
+            do {
+                try drainIncoming(session: session)
+            } catch {
+                onFailure(.reconnecting)
+                return
+            }
+            guard shared.withLock({ $0.session == session }) else { return }
+        }
+        if reportPlaying {
+            onPlaying()
+        }
     }
 
     func attach(
@@ -79,29 +256,65 @@ final class SampleBufferDisplaySink {
         detach()
         let timebase = try CMTimebase(sourceClock: CMClock.hostTimeClock)
         displayLayer.controlTimebase = timebase
+        let renderer = displayLayer.sampleBufferRenderer
         display = DisplayContext(
             layer: displayLayer,
-            renderer: displayLayer.sampleBufferRenderer,
+            renderer: renderer,
             timebase: timebase
         )
         self.onStateChange = onStateChange
+        installRendererObservers(for: renderer)
         onStateChange(state)
-        if let latestSample = gop.samples.last, var display {
-            try display.timeline.anchor(
-                latestSample,
-                now: CMClockGetTime(CMClock.hostTimeClock),
-                lead: Self.displayLead
+
+        let (session, snapshot, evicted) = shared.withLock {
+            sharedState -> (UInt64, SendableSampleBatch, SendableSampleBatch) in
+            sharedState.hasDisplay = true
+            let stale = sharedState.incoming
+            sharedState.incoming.removeAll(keepingCapacity: true)
+            sharedState.incomingBytes = 0
+            sharedState.overflowed = false
+            sharedState.drainScheduled = false
+            return (
+                sharedState.session,
+                SendableSampleBatch(samples: sharedState.gop.samples),
+                SendableSampleBatch(samples: stale)
             )
-            self.display = display
         }
-        for (index, sample) in gop.samples.enumerated() {
-            try queue(sample, displayImmediately: index == gop.samples.indices.last)
+        withExtendedLifetime(evicted) {}
+
+        do {
+            if let latestSample = snapshot.samples.last, var display {
+                try display.timeline.anchor(
+                    latestSample,
+                    now: CMClockGetTime(CMClock.hostTimeClock),
+                    lead: Self.displayLead
+                )
+                self.display = display
+            }
+            for (index, sample) in snapshot.samples.enumerated() {
+                guard display != nil, shared.withLock({ $0.session == session }) else { return }
+                try queue(sample, displayImmediately: index == snapshot.samples.indices.last)
+            }
+        } catch {
+            detach(displayLayer)
+            throw error
         }
     }
 
     func detach(_ displayLayer: AVSampleBufferDisplayLayer? = nil) {
         guard let display else { return }
         guard displayLayer == nil || display.layer === displayLayer else { return }
+        removeRendererObservers()
+        let evicted = shared.withLock { state -> SendableSampleBatch in
+            state.hasDisplay = false
+            let stale = state.incoming
+            state.incoming.removeAll(keepingCapacity: false)
+            state.incomingBytes = 0
+            state.overflowed = false
+            state.drainScheduled = false
+            return SendableSampleBatch(samples: stale)
+        }
+        withExtendedLifetime(evicted) {}
         display.renderer.stopRequestingMediaData()
         requestingMedia = false
         pendingSamples.removeAll(keepingCapacity: false)
@@ -112,18 +325,24 @@ final class SampleBufferDisplaySink {
         onStateChange = nil
     }
 
-    func accept(_ sample: CMSampleBuffer) throws {
-        gop.append(sample)
-        guard display != nil else { return }
-        try queue(sample)
-    }
-
     func report(_ state: PlaybackState) {
         onStateChange?(state)
     }
 
     func reset() {
-        gop.reset()
+        let evicted = shared.withLock { state -> SendableSampleBatch in
+            state.session &+= 1
+            var dropped = state.gop.samples
+            state.gop.reset()
+            dropped.append(contentsOf: state.incoming)
+            state.reportedPlaying = false
+            state.incoming.removeAll(keepingCapacity: false)
+            state.incomingBytes = 0
+            state.overflowed = false
+            state.drainScheduled = false
+            return SendableSampleBatch(samples: dropped)
+        }
+        withExtendedLifetime(evicted) {}
         guard var display else { return }
         display.renderer.stopRequestingMediaData()
         requestingMedia = false
@@ -133,6 +352,32 @@ final class SampleBufferDisplaySink {
         self.display = display
         CMTimebaseSetRate(display.timebase, rate: 0)
         display.renderer.flush(removingDisplayedImage: true)
+    }
+
+    private func installRendererObservers(for renderer: AVSampleBufferVideoRenderer) {
+        let center = NotificationCenter.default
+        let names: [NSNotification.Name] = [
+            AVSampleBufferVideoRenderer.didFailToDecodeNotification,
+            AVSampleBufferVideoRenderer.requiresFlushToResumeDecodingDidChangeNotification,
+        ]
+        let rendererID = ObjectIdentifier(renderer)
+        rendererObservers = names.map { name in
+            center.addObserver(forName: name, object: renderer, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let display = self.display,
+                          ObjectIdentifier(display.renderer) == rendererID else { return }
+                    if display.renderer.status == .failed || display.renderer.requiresFlushToResumeDecoding {
+                        self.onFailure(.reconnecting)
+                    }
+                }
+            }
+        }
+    }
+
+    private func removeRendererObservers() {
+        let center = NotificationCenter.default
+        rendererObservers.forEach(center.removeObserver)
+        rendererObservers.removeAll()
     }
 
     var rendererFailed: Bool {

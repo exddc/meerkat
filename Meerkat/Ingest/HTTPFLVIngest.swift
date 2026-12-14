@@ -1,8 +1,9 @@
 import AVFoundation
 import Foundation
+import os
 
 @MainActor
-final class HTTPFLVIngest: NSObject, CameraIngest, URLSessionDataDelegate {
+final class HTTPFLVIngest: CameraIngest {
     static let retryDelay = Duration.seconds(2)
     static let failureRetryDelay = Duration.seconds(30)
     static let stallTimeout: TimeInterval = 10
@@ -20,23 +21,19 @@ final class HTTPFLVIngest: NSObject, CameraIngest, URLSessionDataDelegate {
     var bufferedSampleCount: Int { output.bufferedSampleCount }
     var bufferedByteCount: Int { output.bufferedByteCount }
 
-    private static let untrustedCertificateCodes: [URLError.Code] = [
-        .serverCertificateUntrusted, .serverCertificateHasBadDate,
-        .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
-    ]
-
     private let url: URL
     private let configuration: URLSessionConfiguration
-    private var session: URLSession?
-    private var stream: URLSessionDataTask?
-    private var parser = FLVParser()
-    private var builder = AVCSampleBuilder()
-    private lazy var output = SampleBufferDisplaySink { [weak self] failure in
-        self?.fail(failure)
-    }
+    private let activeStop = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+    private var worker: HTTPFLVIngestWorker?
+    private lazy var output = SampleBufferDisplaySink(
+        onPlaying: { [weak self] in
+            self?.report(.playing)
+        },
+        onFailure: { [weak self] failure in
+            self?.fail(failure)
+        }
+    )
     private var retry: Task<Void, Never>?
-    private var watchdog: Task<Void, Never>?
-    private var lastFrame = Date()
     private var active = false
     private var state = PlaybackState.connecting
 
@@ -50,6 +47,14 @@ final class HTTPFLVIngest: NSObject, CameraIngest, URLSessionDataDelegate {
         self.url = url
     }
 
+    deinit {
+        activeStop.withLock { stop in
+            let action = stop
+            stop = nil
+            return action
+        }?()
+    }
+
     func start() {
         guard !active else { return }
         active = true
@@ -61,7 +66,7 @@ final class HTTPFLVIngest: NSObject, CameraIngest, URLSessionDataDelegate {
         active = false
         retry?.cancel()
         retry = nil
-        disconnect(clearGOP: true)
+        disconnect()
         detachDisplay()
     }
 
@@ -78,44 +83,42 @@ final class HTTPFLVIngest: NSObject, CameraIngest, URLSessionDataDelegate {
 
     private func connect() {
         guard active else { return }
-        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
-        self.session = session
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.setValue("video/x-flv", forHTTPHeaderField: "Accept")
-        stream = session.dataTask(with: request)
-        lastFrame = Date()
-        stream?.resume()
-        let tick = min(1, max(stallTimeout / 5, 0.05))
-        watchdog = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(tick))
-                guard !Task.isCancelled, let self else { return }
-                let rendererFailed = self.output.rendererFailed
-                if Date().timeIntervalSince(self.lastFrame) > self.stallTimeout || rendererFailed {
-                    self.fail(.reconnecting)
-                    return
+        let session = output.beginSession()
+        let sink = output
+        let workerConfiguration = configuration.copy() as! URLSessionConfiguration
+        workerConfiguration.timeoutIntervalForRequest = stallTimeout
+        let worker = HTTPFLVIngestWorker(
+            url: url,
+            configuration: workerConfiguration,
+            stallTimeout: stallTimeout
+        )
+        self.worker = worker
+        activeStop.withLock { $0 = { worker.stop() } }
+        worker.start(
+            onSamples: { [weak sink] batch in
+                sink?.enqueueFromBackground(batch, session: session)
+            },
+            onFailure: { [weak self, weak worker] failure in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let worker, self.worker === worker else { return }
+                        self.fail(failure)
+                    }
                 }
             }
-        }
+        )
     }
 
-    private func disconnect(clearGOP: Bool) {
-        watchdog?.cancel()
-        watchdog = nil
-        stream?.cancel()
-        stream = nil
-        session?.invalidateAndCancel()
-        session = nil
-        parser = FLVParser()
-        builder = AVCSampleBuilder()
-        if clearGOP {
-            output.reset()
-        }
+    private func disconnect() {
+        activeStop.withLock { $0 = nil }
+        worker?.stop()
+        worker = nil
+        output.reset()
     }
 
     private func fail(_ failure: PlaybackState) {
         guard active, retry == nil else { return }
-        disconnect(clearGOP: true)
+        disconnect()
         report(failure)
         let delay = failure == .reconnecting ? retryDelay : failureRetryDelay
         retry = Task { [weak self] in
@@ -126,6 +129,91 @@ final class HTTPFLVIngest: NSObject, CameraIngest, URLSessionDataDelegate {
         }
     }
 
+    private func report(_ newState: PlaybackState) {
+        guard state != newState else { return }
+        state = newState
+        output.report(newState)
+    }
+}
+
+private final class HTTPFLVIngestWorker: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let untrustedCertificateCodes: [URLError.Code] = [
+        .serverCertificateUntrusted, .serverCertificateHasBadDate,
+        .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+    ]
+
+    private let url: URL
+    private let configuration: URLSessionConfiguration
+    private let stallTimeout: TimeInterval
+    private let queue = DispatchQueue(label: "com.exddc.meerkat.http-flv-ingest", qos: .userInitiated)
+    private let delegateQueue: OperationQueue
+
+    private var session: URLSession?
+    private var stream: URLSessionDataTask?
+    private var parser = FLVParser()
+    private var builder = AVCSampleBuilder()
+    private var watchdog: DispatchSourceTimer?
+    private var lastFrame = ContinuousClock.now
+    private var stopped = false
+    private var onSamples: (@Sendable (SendableSampleBatch) -> Void)?
+    private var onFailure: (@Sendable (PlaybackState) -> Void)?
+
+    init(url: URL, configuration: URLSessionConfiguration, stallTimeout: TimeInterval) {
+        self.url = url
+        self.configuration = configuration
+        self.stallTimeout = stallTimeout
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        delegateQueue.underlyingQueue = queue
+        self.delegateQueue = delegateQueue
+    }
+
+    func start(
+        onSamples: @escaping @Sendable (SendableSampleBatch) -> Void,
+        onFailure: @escaping @Sendable (PlaybackState) -> Void
+    ) {
+        queue.async { [self] in
+            guard !stopped else { return }
+            self.onSamples = onSamples
+            self.onFailure = onFailure
+            self.lastFrame = .now
+
+            let session = URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
+            self.session = session
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue("video/x-flv", forHTTPHeaderField: "Accept")
+            let stream = session.dataTask(with: request)
+            self.stream = stream
+            stream.resume()
+            startWatchdog()
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            teardown()
+        }
+    }
+
+    private func teardown() {
+        stopped = true
+        watchdog?.cancel()
+        watchdog = nil
+        stream?.cancel()
+        stream = nil
+        session?.invalidateAndCancel()
+        session = nil
+        onSamples = nil
+        onFailure = nil
+    }
+
+    private func fail(_ failure: PlaybackState) {
+        guard !stopped else { return }
+        let callback = onFailure
+        teardown()
+        callback?(failure)
+    }
+
     private func fail(with error: Error?) {
         if let code = (error as? URLError)?.code, Self.untrustedCertificateCodes.contains(code) {
             fail(.untrusted)
@@ -134,76 +222,69 @@ final class HTTPFLVIngest: NSObject, CameraIngest, URLSessionDataDelegate {
         }
     }
 
-    private func accept(_ sample: CMSampleBuffer) throws {
-        try output.accept(sample)
-        lastFrame = Date()
-        if output.bufferedSampleCount > 0 {
-            report(.playing)
-        }
-    }
-
-    private func report(_ newState: PlaybackState) {
-        guard state != newState else { return }
-        state = newState
-        output.report(newState)
-    }
-
-    nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        MainActor.assumeIsolated {
-            guard active, dataTask === stream else { return }
-            do {
-                for tag in try parser.append(data) {
-                    guard dataTask === stream else { return }
-                    guard let sample = try builder.sample(for: tag) else { continue }
-                    try accept(sample)
-                }
-            } catch FLVError.unsupportedCodec, FLVError.invalidHeader {
-                fail(.unsupported)
-            } catch {
-                fail(.reconnecting)
+    private func startWatchdog() {
+        watchdog = makeStallWatchdog(queue: queue, stallTimeout: stallTimeout) { [weak self] in
+            guard let self, !self.stopped else { return }
+            if self.lastFrame.duration(to: .now) > .seconds(self.stallTimeout) {
+                self.fail(.reconnecting)
             }
         }
     }
 
-    nonisolated func urlSession(
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !stopped, dataTask === stream else { return }
+        do {
+            var batch = [CMSampleBuffer]()
+            for tag in try parser.append(data) {
+                guard let sample = try builder.sample(for: tag) else { continue }
+                lastFrame = .now
+                batch.append(sample)
+            }
+            if !batch.isEmpty {
+                onSamples?(SendableSampleBatch(samples: batch))
+            }
+        } catch FLVError.unsupportedCodec, FLVError.invalidHeader {
+            fail(.unsupported)
+        } catch {
+            fail(.reconnecting)
+        }
+    }
+
+    func urlSession(
         _ session: URLSession,
         dataTask: URLSessionDataTask,
         didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
-        MainActor.assumeIsolated {
-            guard active, dataTask === stream, let response = response as? HTTPURLResponse else {
-                completionHandler(.cancel)
-                return
-            }
-            switch response.statusCode {
-            case 200:
-                completionHandler(.allow)
-            case 401, 403:
-                completionHandler(.cancel)
-                fail(.unauthorized)
-            case 429, 500...:
-                completionHandler(.cancel)
-                fail(.reconnecting)
-            default:
-                completionHandler(.cancel)
-                fail(.unsupported)
-            }
+        guard !stopped, dataTask === stream, let response = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            return
+        }
+        switch response.statusCode {
+        case 200:
+            completionHandler(.allow)
+        case 401, 403:
+            completionHandler(.cancel)
+            fail(.unauthorized)
+        case 429, 500...:
+            completionHandler(.cancel)
+            fail(.reconnecting)
+        default:
+            completionHandler(.cancel)
+            fail(.unsupported)
         }
     }
 
-    nonisolated func urlSession(
+    func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        MainActor.assumeIsolated {
-            guard active, task === stream else { return }
-            fail(with: error)
-        }
+        guard !stopped, task === stream else { return }
+        fail(with: error)
     }
 
-    nonisolated func urlSession(
+    func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
@@ -213,7 +294,7 @@ final class HTTPFLVIngest: NSObject, CameraIngest, URLSessionDataDelegate {
         completionHandler(nil)
     }
 
-    nonisolated func urlSession(
+    func urlSession(
         _ session: URLSession,
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping @Sendable (
@@ -221,15 +302,13 @@ final class HTTPFLVIngest: NSObject, CameraIngest, URLSessionDataDelegate {
             URLCredential?
         ) -> Void
     ) {
-        MainActor.assumeIsolated {
-            guard active, session === self.session,
-                  challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-                  CameraCertificateTrust.allows(url: url, host: challenge.protectionSpace.host),
-                  let trust = challenge.protectionSpace.serverTrust else {
-                completionHandler(.performDefaultHandling, nil)
-                return
-            }
-            completionHandler(.useCredential, URLCredential(trust: trust))
+        guard !stopped, session === self.session,
+              challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              CameraCertificateTrust.allows(url: url, host: challenge.protectionSpace.host),
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
         }
+        completionHandler(.useCredential, URLCredential(trust: trust))
     }
 }

@@ -162,6 +162,87 @@ struct FLVPlaybackTests {
         #expect(!CameraCertificateTrust.allows(url: URL(string: "http://192.168.1.2/flv")!, host: "192.168.1.2"))
     }
 
+    @MainActor
+    @Test func staleSessionDrainPreservesActiveSessionAndEnforcesIncomingCap() throws {
+        var builder = AVCSampleBuilder()
+        _ = try builder.sample(for: sequence())
+        let idr = try #require(try builder.sample(for: FLVTag(
+            type: FLVTag.video,
+            timestamp: 100,
+            payload: Data([0x17, 1, 0, 0, 0, 0, 0, 0, 2, 0x65, 0x88])
+        )))
+        let delta = try #require(try builder.sample(for: FLVTag(
+            type: FLVTag.video,
+            timestamp: 133,
+            payload: Data([0x27, 1, 0, 0, 0, 0, 0, 0, 2, 0x41, 0x88])
+        )))
+
+        var failures = [PlaybackState]()
+        var playingReports = 0
+        let sink = SampleBufferDisplaySink(
+            onPlaying: { playingReports += 1 },
+            onFailure: { failures.append($0) }
+        )
+        let layer = AVSampleBufferDisplayLayer()
+        try sink.attach(layer, state: .connecting) { _ in }
+
+        let oldSession = sink.beginSession()
+        let activeSession = sink.beginSession()
+        let update = sink.bufferFromBackground(SendableSampleBatch(samples: [idr]), session: activeSession)
+        #expect(update.reportPlaying)
+        #expect(update.shouldDrain)
+
+        try sink.drainIncoming(session: oldSession)
+        #expect(sink.enqueuedSampleCount == 0)
+
+        try sink.drainIncoming(session: activeSession)
+        #expect(sink.enqueuedSampleCount == 1)
+
+        sink.maximumPendingBytes = CMSampleBufferGetTotalSampleSize(delta) - 1
+        let overflowUpdate = sink.bufferFromBackground(SendableSampleBatch(samples: [delta]), session: activeSession)
+        #expect(overflowUpdate.shouldDrain)
+        try sink.drainIncoming(session: activeSession)
+        #expect(failures == [.reconnecting])
+        #expect(playingReports == 0)
+    }
+
+    @MainActor
+    @Test func reportsPlayingEvenIfOversizedFrameResetsGOPBeforeDelivery() async throws {
+        var builder = AVCSampleBuilder()
+        _ = try builder.sample(for: sequence())
+        let idr = try #require(try builder.sample(for: FLVTag(
+            type: FLVTag.video,
+            timestamp: 100,
+            payload: Data([0x17, 1, 0, 0, 0, 0, 0, 0, 2, 0x65, 0x88])
+        )))
+        let oversizedLength = SampleBufferDisplaySink.maximumGOPBytes + 16
+        var oversizedPayload = Data([0x27, 1, 0, 0, 0])
+        oversizedPayload.append(contentsOf: [
+            UInt8((oversizedLength >> 24) & 0xff), UInt8((oversizedLength >> 16) & 0xff),
+            UInt8((oversizedLength >> 8) & 0xff), UInt8(oversizedLength & 0xff),
+        ])
+        oversizedPayload.append(0x41)
+        oversizedPayload.append(Data(repeating: 0x00, count: oversizedLength - 1))
+        let oversizedDelta = try #require(try builder.sample(for: FLVTag(
+            type: FLVTag.video,
+            timestamp: 133,
+            payload: oversizedPayload
+        )))
+
+        var playingReports = 0
+        let sink = SampleBufferDisplaySink(
+            onPlaying: { playingReports += 1 },
+            onFailure: { _ in }
+        )
+        let session = sink.beginSession()
+        sink.enqueueFromBackground(SendableSampleBatch(samples: [idr]), session: session)
+        sink.enqueueFromBackground(SendableSampleBatch(samples: [oversizedDelta]), session: session)
+        #expect(sink.bufferedSampleCount == 0)
+
+        await waitUntil { playingReports == 1 }
+        #expect(playingReports == 1)
+    }
+
 }
 
 final class FixtureStreamProtocol: URLProtocol, @unchecked Sendable {
@@ -249,6 +330,7 @@ struct HTTPFLVIngestTests {
         ingest = nil
         await waitUntil { releasedIngest == nil }
         #expect(releasedIngest == nil)
+        await waitUntil { FixtureStreamProtocol.counts.withLock { $0["/hidden"]?.stops } == 1 }
         #expect(FixtureStreamProtocol.counts.withLock { $0["/hidden"]?.stops } == 1)
     }
 
