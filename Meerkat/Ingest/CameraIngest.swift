@@ -266,6 +266,15 @@ final class SampleBufferDisplaySink {
         installRendererObservers(for: renderer)
         onStateChange(state)
 
+        do {
+            try replayBufferedGOP()
+        } catch {
+            detach(displayLayer)
+            throw error
+        }
+    }
+
+    private func replayBufferedGOP() throws {
         let (session, snapshot, evicted) = shared.withLock {
             sharedState -> (UInt64, SendableSampleBatch, SendableSampleBatch) in
             sharedState.hasDisplay = true
@@ -282,22 +291,34 @@ final class SampleBufferDisplaySink {
         }
         withExtendedLifetime(evicted) {}
 
+        if let latestSample = snapshot.samples.last, var display {
+            try display.timeline.anchor(
+                latestSample,
+                now: CMClockGetTime(CMClock.hostTimeClock),
+                lead: Self.displayLead
+            )
+            self.display = display
+        }
+        for (index, sample) in snapshot.samples.enumerated() {
+            guard display != nil, shared.withLock({ $0.session == session }) else { return }
+            try queue(sample, displayImmediately: index == snapshot.samples.indices.last)
+        }
+    }
+
+    private func flushDisplayAndReplayGOP() {
+        guard var display else { return }
+        display.renderer.stopRequestingMediaData()
+        requestingMedia = false
+        pendingSamples.removeAll(keepingCapacity: false)
+        pendingBytes = 0
+        display.timeline.reset()
+        self.display = display
+        CMTimebaseSetRate(display.timebase, rate: 0)
+        display.renderer.flush()
         do {
-            if let latestSample = snapshot.samples.last, var display {
-                try display.timeline.anchor(
-                    latestSample,
-                    now: CMClockGetTime(CMClock.hostTimeClock),
-                    lead: Self.displayLead
-                )
-                self.display = display
-            }
-            for (index, sample) in snapshot.samples.enumerated() {
-                guard display != nil, shared.withLock({ $0.session == session }) else { return }
-                try queue(sample, displayImmediately: index == snapshot.samples.indices.last)
-            }
+            try replayBufferedGOP()
         } catch {
-            detach(displayLayer)
-            throw error
+            onFailure(.reconnecting)
         }
     }
 
@@ -366,8 +387,10 @@ final class SampleBufferDisplaySink {
                 MainActor.assumeIsolated {
                     guard let self, let display = self.display,
                           ObjectIdentifier(display.renderer) == rendererID else { return }
-                    if display.renderer.status == .failed || display.renderer.requiresFlushToResumeDecoding {
+                    if display.renderer.status == .failed {
                         self.onFailure(.reconnecting)
+                    } else if display.renderer.requiresFlushToResumeDecoding {
+                        self.flushDisplayAndReplayGOP()
                     }
                 }
             }
