@@ -1,5 +1,7 @@
 import AVFoundation
 import Foundation
+import Network
+import Synchronization
 import Testing
 @testable import Meerkat
 
@@ -112,6 +114,53 @@ struct RTSPPlaybackTests {
         #expect(CMSampleBufferGetFormatDescription(sample) != nil)
     }
 
+    @MainActor
+    @Test func streamsInBackgroundReplaysOnAttachAndReleasesOnStop() async throws {
+        let packet = rtp(sequence: 1, timestamp: 9_000, marker: true, payload: Data([0x65, 0x88]))
+        let interleaved = Data([0x24, 0, UInt8(packet.count >> 8), UInt8(packet.count & 0xff)]) + packet
+        let sdp = [
+            "v=0",
+            "m=video 0 RTP/AVP 96",
+            "a=rtpmap:96 H264/90000",
+            "a=fmtp:96 packetization-mode=1;sprop-parameter-sets=\(sps.base64EncodedString()),\(pps.base64EncodedString())",
+            "a=control:track0",
+            "",
+        ].joined(separator: "\r\n")
+
+        let server = try LoopbackRTSPTestServer(sdp: sdp, streamPayload: interleaved)
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let view = SampleBufferVideoView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        let displayLayer = view.prepareLayer()
+        var states = [PlaybackState]()
+        var ingest: RTSPIngest? = RTSPIngest(url: URL(string: "rtsp://127.0.0.1:\(port)/live0")!)
+        weak let releasedIngest = ingest
+        ingest?.start()
+        defer { ingest?.stop(); view.removeDisplayLayer() }
+
+        await waitUntilRTSP { (ingest?.bufferedSampleCount ?? 0) > 0 }
+        #expect(ingest?.enqueuedSampleCount == 0)
+
+        try ingest?.attachDisplay(displayLayer) { states.append($0) }
+        await waitUntilRTSP { (ingest?.enqueuedSampleCount ?? 0) > 0 && states.contains(.playing) }
+        #expect(states.contains(.playing))
+
+        ingest?.detachDisplay(displayLayer)
+        view.removeDisplayLayer()
+        #expect((ingest?.bufferedSampleCount ?? 0) > 0)
+
+        let reattachedLayer = view.prepareLayer()
+        let previousEnqueued = ingest?.enqueuedSampleCount ?? 0
+        try ingest?.attachDisplay(reattachedLayer) { states.append($0) }
+        await waitUntilRTSP { (ingest?.enqueuedSampleCount ?? 0) > previousEnqueued }
+
+        ingest?.stop()
+        ingest = nil
+        await waitUntilRTSP { releasedIngest == nil }
+        #expect(releasedIngest == nil)
+    }
+
     private func rtp(
         sequence: UInt16,
         timestamp: UInt32,
@@ -125,6 +174,115 @@ struct RTSPPlaybackTests {
             UInt8((timestamp >> 8) & 0xff), UInt8(timestamp & 0xff),
             0, 0, 0, 1,
         ]) + payload
+    }
+}
+
+private enum LoopbackRTSPServerError: Error {
+    case cancelled
+    case missingPort
+}
+
+private final class LoopbackRTSPTestServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "meerkat.test.rtsp-server")
+    private let sdp: String
+    private let streamPayload: Data
+    private var connections = [NWConnection]()
+
+    init(sdp: String, streamPayload: Data) throws {
+        self.sdp = sdp
+        self.streamPayload = streamPayload
+        self.listener = try NWListener(using: .tcp, on: .any)
+    }
+
+    func start() async throws -> UInt16 {
+        try await withCheckedThrowingContinuation { continuation in
+            let resumed = Mutex(false)
+            listener.stateUpdateHandler = { [weak self] state in
+                let shouldResume = resumed.withLock { alreadyResumed -> Bool in
+                    guard !alreadyResumed else { return false }
+                    switch state {
+                    case .ready, .failed, .cancelled:
+                        alreadyResumed = true
+                        return true
+                    default:
+                        return false
+                    }
+                }
+                guard shouldResume else { return }
+                switch state {
+                case .ready:
+                    if let port = self?.listener.port?.rawValue {
+                        continuation.resume(returning: port)
+                    } else {
+                        continuation.resume(throwing: LoopbackRTSPServerError.missingPort)
+                    }
+                case .failed(let error):
+                    continuation.resume(throwing: error)
+                case .cancelled:
+                    continuation.resume(throwing: LoopbackRTSPServerError.cancelled)
+                default:
+                    break
+                }
+            }
+            listener.newConnectionHandler = { [weak self] connection in
+                self?.accept(connection)
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            listener.stateUpdateHandler = nil
+            listener.newConnectionHandler = nil
+            listener.cancel()
+            connections.forEach { $0.cancel() }
+            connections.removeAll()
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        connections.append(connection)
+        connection.start(queue: queue)
+        receive(on: connection, buffer: Data())
+    }
+
+    private func receive(on connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, complete, error in
+            guard let self, let data, !data.isEmpty, error == nil else { return }
+            var current = buffer + data
+            let delimiter = Data("\r\n\r\n".utf8)
+            while let range = current.range(of: delimiter) {
+                let text = String(data: current[..<range.lowerBound], encoding: .utf8) ?? ""
+                current.removeSubrange(..<range.upperBound)
+                self.respond(to: text, on: connection)
+            }
+            if !complete {
+                self.receive(on: connection, buffer: current)
+            }
+        }
+    }
+
+    private func respond(to request: String, on connection: NWConnection) {
+        let lines = request.components(separatedBy: "\r\n")
+        let method = lines.first?.split(separator: " ").first.map(String.init) ?? ""
+        let cseq = lines.first(where: { $0.lowercased().hasPrefix("cseq:") })?
+            .split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces) ?? "1"
+        switch method {
+        case "DESCRIBE":
+            let body = Data(sdp.utf8)
+            let header = "RTSP/1.0 200 OK\r\nCSeq: \(cseq)\r\nContent-Type: application/sdp\r\nContent-Length: \(body.count)\r\n\r\n"
+            connection.send(content: Data(header.utf8) + body, completion: .idempotent)
+        case "SETUP":
+            let header = "RTSP/1.0 200 OK\r\nCSeq: \(cseq)\r\nSession: test123\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+            connection.send(content: Data(header.utf8), completion: .idempotent)
+        case "PLAY":
+            let header = "RTSP/1.0 200 OK\r\nCSeq: \(cseq)\r\nSession: test123\r\n\r\n"
+            connection.send(content: Data(header.utf8) + streamPayload, completion: .idempotent)
+        default:
+            break
+        }
     }
 }
 

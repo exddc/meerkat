@@ -2,6 +2,7 @@ import AVFoundation
 import CryptoKit
 import Foundation
 import Network
+import os
 
 @MainActor
 final class RTSPIngest: CameraIngest {
@@ -15,37 +16,31 @@ final class RTSPIngest: CameraIngest {
     var enqueuedSampleCount: Int { output.enqueuedSampleCount }
     var bufferedSampleCount: Int { output.bufferedSampleCount }
 
-    private enum Phase {
-        case disconnected
-        case describing
-        case settingUp(URL)
-        case playing
-        case streaming
-    }
-
     private let url: URL
-    private lazy var output = SampleBufferDisplaySink { [weak self] failure in
-        self?.fail(failure)
-    }
-    private var connection: NWConnection?
-    private var parser = RTSPMessageParser()
-    private var depacketizer = RTPH264Depacketizer()
-    private var sampleBuilder = RTPH264SampleBuilder()
-    private var phase = Phase.disconnected
-    private var sequence = 0
-    private var authentication: RTSPAuthentication?
-    private var pendingRequest: (method: String, uri: URL, headers: [String: String], retried: Bool)?
-    private var sessionID: String?
-    private var rtpChannel: UInt8 = 0
+    private lazy var output = SampleBufferDisplaySink(
+        onPlaying: { [weak self] in
+            self?.report(.playing)
+        },
+        onFailure: { [weak self] failure in
+            self?.fail(failure)
+        }
+    )
+    private let activeStop = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+    private var worker: RTSPIngestWorker?
     private var retry: Task<Void, Never>?
-    private var watchdog: Task<Void, Never>?
-    private var keepalive: Task<Void, Never>?
-    private var lastFrame = Date()
     private var active = false
     private var state = PlaybackState.connecting
 
     init(url: URL) {
         self.url = url
+    }
+
+    deinit {
+        activeStop.withLock { stop in
+            let action = stop
+            stop = nil
+            return action
+        }?()
     }
 
     func start() {
@@ -59,7 +54,7 @@ final class RTSPIngest: CameraIngest {
         active = false
         retry?.cancel()
         retry = nil
-        disconnect(clearBuffer: true)
+        disconnect()
         output.detach()
     }
 
@@ -81,22 +76,119 @@ final class RTSPIngest: CameraIngest {
             fail(.unsupported)
             return
         }
-        parser = RTSPMessageParser()
-        depacketizer = RTPH264Depacketizer()
-        sampleBuilder = RTPH264SampleBuilder()
-        phase = .disconnected
-        sequence = 0
-        authentication = nil
-        pendingRequest = nil
-        sessionID = nil
-        rtpChannel = 0
-        lastFrame = Date()
+        let session = output.beginSession()
+        let sink = output
+        let worker = RTSPIngestWorker(
+            url: url,
+            host: NWEndpoint.Host(host),
+            port: port,
+            stallTimeout: stallTimeout
+        )
+        self.worker = worker
+        activeStop.withLock { $0 = { worker.stop() } }
+        worker.start(
+            onSamples: { [weak sink] batch in
+                sink?.enqueueFromBackground(batch, session: session)
+            },
+            onFailure: { [weak self, weak worker] failure in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let worker, self.worker === worker else { return }
+                        self.fail(failure)
+                    }
+                }
+            }
+        )
+    }
 
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
-        self.connection = connection
-        connection.stateUpdateHandler = { [weak self, weak connection] newState in
-            Task { @MainActor in
-                guard let self, let connection, self.connection === connection else { return }
+    private func disconnect() {
+        activeStop.withLock { $0 = nil }
+        worker?.stop()
+        worker = nil
+        output.reset()
+    }
+
+    private func fail(_ failure: PlaybackState) {
+        guard active, retry == nil else { return }
+        disconnect()
+        report(failure)
+        let delay = failure == .reconnecting ? retryDelay : failureRetryDelay
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.retry = nil
+            self.connect()
+        }
+    }
+
+    private func report(_ newState: PlaybackState) {
+        guard state != newState else { return }
+        state = newState
+        output.report(newState)
+    }
+}
+
+private final class RTSPIngestWorker: @unchecked Sendable {
+    private enum Phase {
+        case disconnected
+        case describing
+        case settingUp(URL)
+        case playing
+        case streaming
+    }
+
+    private let url: URL
+    private let requestURL: URL
+    private let host: NWEndpoint.Host
+    private let port: NWEndpoint.Port
+    private let stallTimeout: TimeInterval
+    private let queue = DispatchQueue(label: "com.exddc.meerkat.rtsp-ingest", qos: .userInitiated)
+
+    private var connection: NWConnection?
+    private var parser = RTSPMessageParser()
+    private var depacketizer = RTPH264Depacketizer()
+    private var sampleBuilder = RTPH264SampleBuilder()
+    private var phase = Phase.disconnected
+    private var sequence = 0
+    private var authentication: RTSPAuthentication?
+    private var pendingRequest: (method: String, uri: URL, headers: [String: String], retried: Bool)?
+    private var sessionID: String?
+    private var rtpChannel: UInt8 = 0
+    private var watchdog: DispatchSourceTimer?
+    private var keepalive: DispatchSourceTimer?
+    private var lastFrame = ContinuousClock.now
+    private var stopped = false
+    private var onSamples: (@Sendable (SendableSampleBatch) -> Void)?
+    private var onFailure: (@Sendable (PlaybackState) -> Void)?
+
+    init(url: URL, host: NWEndpoint.Host, port: NWEndpoint.Port, stallTimeout: TimeInterval) {
+        self.url = url
+        self.host = host
+        self.port = port
+        self.stallTimeout = stallTimeout
+        if var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.user = nil
+            components.password = nil
+            self.requestURL = components.url ?? url
+        } else {
+            self.requestURL = url
+        }
+    }
+
+    func start(
+        onSamples: @escaping @Sendable (SendableSampleBatch) -> Void,
+        onFailure: @escaping @Sendable (PlaybackState) -> Void
+    ) {
+        queue.async { [self] in
+            guard !stopped else { return }
+            self.onSamples = onSamples
+            self.onFailure = onFailure
+            self.lastFrame = .now
+
+            let connection = NWConnection(host: host, port: port, using: .tcp)
+            self.connection = connection
+            connection.stateUpdateHandler = { [weak self, weak connection] newState in
+                guard let self, let connection, !self.stopped, self.connection === connection else { return }
                 switch newState {
                 case .ready:
                     self.phase = .describing
@@ -107,39 +199,67 @@ final class RTSPIngest: CameraIngest {
                     break
                 }
             }
+            receive(from: connection)
+            connection.start(queue: queue)
+            startWatchdog()
         }
-        receive(from: connection)
-        connection.start(queue: .main)
-        startWatchdog()
+    }
+
+    func stop() {
+        queue.async { [self] in
+            teardown()
+        }
+    }
+
+    private func teardown() {
+        stopped = true
+        watchdog?.cancel()
+        watchdog = nil
+        keepalive?.cancel()
+        keepalive = nil
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+        connection = nil
+        phase = .disconnected
+        onSamples = nil
+        onFailure = nil
+    }
+
+    private func fail(_ failure: PlaybackState) {
+        guard !stopped else { return }
+        let callback = onFailure
+        teardown()
+        callback?(failure)
     }
 
     private func receive(from connection: NWConnection) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) {
             [weak self, weak connection] data, _, complete, error in
-            Task { @MainActor in
-                guard let self, let connection, self.connection === connection else { return }
-                if let data, !data.isEmpty {
-                    do {
-                        try self.process(data)
-                    } catch let error as RTSPError {
-                        self.fail(error.playbackState)
-                        return
-                    } catch {
-                        self.fail(.reconnecting)
-                        return
-                    }
-                }
-                if complete || error != nil {
+            guard let self, let connection, !self.stopped, self.connection === connection else { return }
+            if let data, !data.isEmpty {
+                do {
+                    try self.process(data)
+                } catch let error as RTSPError {
+                    self.fail(error.playbackState)
+                    return
+                } catch {
                     self.fail(.reconnecting)
-                } else {
-                    self.receive(from: connection)
+                    return
                 }
+            }
+            guard !self.stopped, self.connection === connection else { return }
+            if complete || error != nil {
+                self.fail(.reconnecting)
+            } else {
+                self.receive(from: connection)
             }
         }
     }
 
     private func process(_ data: Data) throws {
+        var batch = [CMSampleBuffer]()
         for event in try parser.append(data) {
+            guard !stopped else { return }
             switch event {
             case .response(let response):
                 process(response)
@@ -147,12 +267,12 @@ final class RTSPIngest: CameraIngest {
                 guard case .streaming = phase, channel == rtpChannel,
                       let frame = try depacketizer.append(packet),
                       let sample = try sampleBuilder.sample(for: frame) else { continue }
-                try output.accept(sample)
-                lastFrame = Date()
-                if output.bufferedSampleCount > 0 {
-                    report(.playing)
-                }
+                lastFrame = .now
+                batch.append(sample)
             }
+        }
+        if !batch.isEmpty, !stopped {
+            onSamples?(SendableSampleBatch(samples: batch))
         }
     }
 
@@ -218,7 +338,7 @@ final class RTSPIngest: CameraIngest {
     }
 
     private func send(_ method: String, uri: URL, headers: [String: String] = [:], retried: Bool = false) {
-        guard let connection else { return }
+        guard let connection, !stopped else { return }
         guard pendingRequest == nil else { return }
         pendingRequest = (method, uri, headers, retried)
         sequence += 1
@@ -235,77 +355,29 @@ final class RTSPIngest: CameraIngest {
         let request = (["\(method) \(uri.absoluteString) RTSP/1.0"] + headerLines + ["", ""])
             .joined(separator: "\r\n")
         connection.send(content: Data(request.utf8), completion: .contentProcessed { [weak self, weak connection] error in
-            guard error != nil else { return }
-            Task { @MainActor in
-                guard let self, let connection, self.connection === connection else { return }
-                self.fail(.reconnecting)
-            }
+            guard error != nil, let self, let connection, !self.stopped, self.connection === connection else { return }
+            self.fail(.reconnecting)
         })
     }
 
-    private var requestURL: URL {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
-        components.user = nil
-        components.password = nil
-        return components.url ?? url
-    }
-
     private func startWatchdog() {
-        let tick = min(1, max(stallTimeout / 5, 0.05))
-        watchdog = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(tick))
-                guard !Task.isCancelled, let self else { return }
-                if Date().timeIntervalSince(self.lastFrame) > self.stallTimeout
-                    || self.output.rendererFailed {
-                    self.fail(.reconnecting)
-                    return
-                }
+        watchdog = makeStallWatchdog(queue: queue, stallTimeout: stallTimeout) { [weak self] in
+            guard let self, !self.stopped else { return }
+            if self.lastFrame.duration(to: .now) > .seconds(self.stallTimeout) {
+                self.fail(.reconnecting)
             }
         }
     }
 
     private func startKeepalive() {
-        keepalive = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
-                guard !Task.isCancelled, let self else { return }
-                self.send("OPTIONS", uri: self.requestURL)
-            }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .seconds(20), repeating: .seconds(20), leeway: .seconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.send("OPTIONS", uri: self.requestURL)
         }
-    }
-
-    private func disconnect(clearBuffer: Bool) {
-        watchdog?.cancel()
-        watchdog = nil
-        keepalive?.cancel()
-        keepalive = nil
-        connection?.stateUpdateHandler = nil
-        connection?.cancel()
-        connection = nil
-        phase = .disconnected
-        if clearBuffer {
-            output.reset()
-        }
-    }
-
-    private func fail(_ failure: PlaybackState) {
-        guard active, retry == nil else { return }
-        disconnect(clearBuffer: true)
-        report(failure)
-        let delay = failure == .reconnecting ? retryDelay : failureRetryDelay
-        retry = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
-            self.retry = nil
-            self.connect()
-        }
-    }
-
-    private func report(_ newState: PlaybackState) {
-        guard state != newState else { return }
-        state = newState
-        output.report(newState)
+        keepalive = timer
+        timer.resume()
     }
 }
 
